@@ -58,9 +58,9 @@ def apple_music_login_user(account):
 
         # Retrieve token from the homepage
         home_page = session.get("https://music.apple.com").text
-        index_js_uri = re.search(r"/(assets/index-legacy[~-][^/\"]+.js)",home_page,).group(1)
+        index_js_uri = re.search(r"/(assets/index(?:-legacy)?[~-][^/\"]+\.js)",home_page,).group(1)
         index_js_page = session.get(f"https://music.apple.com/{index_js_uri}").text
-        token = re.search('(?=eyJh)(.*?)(?=")', index_js_page).group(1)
+        token = re.search(r'eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+', index_js_page).group(0)
         session.headers.update({"authorization": f"Bearer {token}"})
         session.params = {"l": 'en-US'}
 
@@ -215,6 +215,13 @@ def apple_music_get_track_metadata(session, item_id):
     info['album_artists'] = artists[0]
 
     if album_data:
+        # Tag the album's own artist and year (e.g. "Various Artists" on a compilation), so every
+        # song from one album lands in the same folder and groups as one album.
+        album_attributes = album_data.get('data', [])[0].get('attributes', {})
+        if album_attributes.get('artistName'):
+            info['album_artists'] = album_attributes['artistName']
+        if album_attributes.get('releaseDate'):
+            info['release_year'] = album_attributes['releaseDate'].split('-')[0]
         info['copyright'] = album_data.get('data', [])[0].get('attributes', {}).get('copyright')
         info['upc'] = album_data.get('data', [])[0].get('attributes', {}).get('upc')
         info['label'] = album_data.get('data', [])[0].get('attributes', {}).get('recordLabel')
