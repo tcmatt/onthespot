@@ -3,31 +3,26 @@
     <head>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>OnTheSpot - Login</title>
+        <meta name="color-scheme" content="dark">
+        <title>Log in · OnTheSpot</title>
         <link rel="stylesheet" href="{{ url_for('static', filename='login.css') }}">
         <link rel="icon" href="{{ url_for('static', filename='favicon.ico') }}" type="image/x-icon">
     </head>
     <body>
-        <div id="main">
-            <h1>OnTheSpot - Login</h1>
-            <div id="logo" class="col">
-                <img src="icons/onthespot.png" alt="OnTheSpot logo">
-            </div>
-            <div id="formplace" class="col">
-                <form id="loginform" method="POST">
-                    <div class="row">
-                        <label for="username">Username</label><br>
-                        <input type="text" id="username" name="username" autocomplete="username" autofocus="" required="">
-                    </div>
-                    <div class="row">
-                        <label for="password">Password</label><br>
-                        <input type="password" id="password" name="password" autocomplete="current-password" required="">
-                    </div>
-                    <div class="row">
-                        <input type="submit" id="loginButton" value="Login">
-                    </div>
-                </form>
-            </div>
-        </div>
+        <main id="main">
+            <img id="logo" src="/icons/onthespot.png" alt="">
+            <h1>OnTheSpot</h1>
+            <p class="sub">Log in to continue</p>
+            {% with messages = get_flashed_messages() %}
+                {% for message in messages %}<p class="error">{{ message }}</p>{% endfor %}
+            {% endwith %}
+            <form id="loginform" method="POST">
+                <label for="username">Username</label>
+                <input type="text" id="username" name="username" autocomplete="username" autofocus required>
+                <label for="password">Password</label>
+                <input type="password" id="password" name="password" autocomplete="current-password" required>
+                <button type="submit" id="loginButton">Log in</button>
+            </form>
+        </main>
     </body>
 </html>

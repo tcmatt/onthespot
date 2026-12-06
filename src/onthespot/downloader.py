@@ -21,7 +21,7 @@ from .api.youtube_music import youtube_music_get_track_metadata
 from .api.crunchyroll import crunchyroll_get_episode_metadata, crunchyroll_get_decryption_key, crunchyroll_get_mpd_info, crunchyroll_close_stream
 from .api.generic import generic_get_track_metadata
 from .otsconfig import config
-from .runtimedata import get_logger, download_queue, download_queue_lock, account_pool, temp_download_path
+from .runtimedata import get_logger, download_queue, download_queue_lock, account_pool, temp_download_path, requeue_metadata_failure
 from .utils import format_item_path, convert_audio_format, embed_metadata, set_music_thumbnail, fix_mp3_metadata, add_to_m3u_file, strip_metadata, convert_video_format
 
 logger = get_logger("downloader")
@@ -44,6 +44,9 @@ class RetryWorker(QObject):
     def run(self):
         while self.is_running:
             if download_queue:
+                # Items whose details were never fetched go back to the lookup, not the downloader.
+                for local_id in [k for k, v in list(download_queue.items()) if v.get('pending_item') and v['item_status'] == 'Failed']:
+                    requeue_metadata_failure(local_id)
                 with download_queue_lock:
                     for local_id in download_queue.keys():
                         logger.debug(f'Retrying : {local_id}')

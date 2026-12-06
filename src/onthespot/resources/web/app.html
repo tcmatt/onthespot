@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark">
+    <title>OnTheSpot</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+    <link rel="icon" href="{{ url_for('static', filename='favicon.ico') }}" type="image/x-icon">
+    <script>
+        window.OTS = {
+            view: {{ view|tojson }},
+            config: {{ client_config|tojson }},
+        };
+    </script>
+    <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</head>
+<body>
+<div class="app">
+    <nav class="sidebar" aria-label="Main">
+        <a class="brand" href="/search" data-nav="search">
+            <img src="/icons/onthespot.png" alt="">
+            <span>OnTheSpot</span>
+        </a>
+        <ul class="nav">
+            <li><a href="/search" data-nav="search"><span class="i" data-icon="search"></span><span class="label">Search</span></a></li>
+            <li><a href="/library" data-nav="library"><span class="i" data-icon="library"></span><span class="label">Library</span></a></li>
+            <li><a href="/downloads" data-nav="downloads"><span class="i" data-icon="download"></span><span class="label">Downloads</span><span class="badge" id="nav-downloads-badge" hidden></span></a></li>
+            <li><a href="/ipod" data-nav="ipod"><span class="i" data-icon="ipod"></span><span class="label">iPod</span><span class="dot" id="nav-ipod-dot" hidden></span></a></li>
+        </ul>
+        <ul class="nav nav-secondary">
+            <li><a href="/settings" data-nav="settings"><span class="i" data-icon="settings"></span><span class="label">Settings</span></a></li>
+            <li><a href="/about" data-nav="about"><span class="i" data-icon="info"></span><span class="label">About</span></a></li>
+        </ul>
+    </nav>
+
+    <main class="main">
+        <header class="topbar">
+            <form class="global-search" id="global-search-form" role="search">
+                <span class="i" data-icon="search"></span>
+                <input type="search" id="global-search" placeholder="Search songs, albums, artists, or paste a link…" autocomplete="off" aria-label="Search">
+                <kbd>/</kbd>
+            </form>
+        </header>
+
+        <!-- SEARCH -->
+        <section class="view" data-view="search" hidden>
+            <div class="view-head">
+                <div>
+                    <h1>Search</h1>
+                    <p class="sub" id="search-sub">Find something to download. Paste a link to queue it straight away.</p>
+                </div>
+            </div>
+            <div class="chips" id="search-types" role="group" aria-label="Search for">
+                <button type="button" class="chip" data-type="track" data-key="enable_search_tracks">Songs</button>
+                <button type="button" class="chip" data-type="album" data-key="enable_search_albums">Albums</button>
+                <button type="button" class="chip" data-type="artist" data-key="enable_search_artists">Artists</button>
+                <button type="button" class="chip" data-type="playlist" data-key="enable_search_playlists">Playlists</button>
+                <button type="button" class="chip" data-type="show" data-key="enable_search_podcasts">Podcasts</button>
+                <button type="button" class="chip" data-type="episode" data-key="enable_search_episodes">Episodes</button>
+                <button type="button" class="chip" data-type="audiobook" data-key="enable_search_audiobooks">Audiobooks</button>
+            </div>
+            <div id="search-results">
+                <div class="empty">
+                    <span class="i big" data-icon="search"></span>
+                    <h3>Start with a song or an artist</h3>
+                    <p>Results come from your active account in Settings.</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- LIBRARY -->
+        <section class="view" data-view="library" hidden>
+            <div class="view-head">
+                <div>
+                    <h1>Library</h1>
+                    <p class="sub" id="library-sub">Everything you've downloaded.</p>
+                </div>
+                <div class="head-actions">
+                    <div class="segmented" id="library-mode">
+                        <button type="button" data-mode="songs" class="on">Songs</button>
+                        <button type="button" data-mode="albums">Albums</button>
+                        <button type="button" data-mode="books">Audiobooks</button>
+                    </div>
+                    <button type="button" class="btn ghost" id="library-upload" hidden><span class="i" data-icon="plus"></span>Add audiobook</button>
+                    <input type="file" id="library-upload-input" multiple accept="audio/*,.m4b,.mp3,.m4a,.flac,.ogg,.opus,image/jpeg,image/png" hidden>
+                    <button type="button" class="btn ghost" id="library-rescan" title="Rescan download folder"><span class="i" data-icon="retry"></span>Rescan</button>
+                </div>
+            </div>
+            <div class="toolbar">
+                <div class="filter-box">
+                    <span class="i" data-icon="search"></span>
+                    <input type="search" id="library-filter" placeholder="Filter by title, artist or album" autocomplete="off">
+                </div>
+                <select id="library-sort" aria-label="Sort">
+                    <option value="added">Recently added</option>
+                    <option value="title">Title</option>
+                    <option value="artist">Artist</option>
+                    <option value="album">Album</option>
+                </select>
+                <label class="check"><input type="checkbox" id="library-not-on-ipod"> Not on iPod yet</label>
+                <span class="crumb" id="library-album-crumb" hidden></span>
+            </div>
+            <div class="selection-bar" id="library-selection" hidden>
+                <span id="library-selection-count"></span>
+                <button type="button" class="btn" id="sel-play"><span class="i" data-icon="play"></span>Play</button>
+                <button type="button" class="btn primary" id="sel-ipod"><span class="i" data-icon="ipod"></span>Send to iPod</button>
+                <button type="button" class="btn" id="sel-export"><span class="i" data-icon="file"></span>Download for iPod</button>
+                <button type="button" class="btn ghost" id="sel-clear">Clear</button>
+            </div>
+            <div id="library-content"></div>
+        </section>
+
+        <!-- DOWNLOADS -->
+        <section class="view" data-view="downloads" hidden>
+            <div class="view-head">
+                <div>
+                    <h1>Downloads</h1>
+                    <p class="sub" id="queue-sub">Nothing queued.</p>
+                </div>
+                <div class="head-actions">
+                    <button type="button" class="btn ghost" data-queue-action="retry_items"><span class="i" data-icon="retry"></span>Retry failed</button>
+                    <button type="button" class="btn ghost" data-queue-action="cancel_items"><span class="i" data-icon="stop"></span>Cancel all</button>
+                    <button type="button" class="btn ghost" data-queue-action="clear_items"><span class="i" data-icon="check"></span>Clear finished</button>
+                    <button type="button" class="btn ghost" data-queue-action="restart" title="Restarts OnTheSpot and re-queues unfinished items"><span class="i" data-icon="power"></span>Restart</button>
+                </div>
+            </div>
+            <div class="progress-overall"><div id="queue-overall-bar"></div></div>
+            <div class="chips" id="queue-filters" role="group" aria-label="Show">
+                <button type="button" class="chip" data-key="download_queue_show_waiting">Waiting &amp; active</button>
+                <button type="button" class="chip" data-key="download_queue_show_completed">Completed</button>
+                <button type="button" class="chip" data-key="download_queue_show_failed">Failed</button>
+                <button type="button" class="chip" data-key="download_queue_show_cancelled">Cancelled</button>
+                <button type="button" class="chip" data-key="download_queue_show_unavailable">Unavailable</button>
+            </div>
+            <div id="queue-list" class="list"></div>
+        </section>
+
+        <!-- IPOD -->
+        <section class="view" data-view="ipod" hidden>
+            <div class="view-head">
+                <div>
+                    <h1>iPod</h1>
+                    <p class="sub">Send downloaded songs straight to your iPod.</p>
+                </div>
+            </div>
+            <div class="ipod-grid">
+                <div class="card ipod-device" id="ipod-device"></div>
+                <div class="card">
+                    <h2>How it works</h2>
+                    <ol class="steps" id="ipod-steps"></ol>
+                </div>
+            </div>
+            <div class="card">
+                <div class="card-head">
+                    <h2>Ready to send</h2>
+                    <button type="button" class="btn primary" id="ipod-send-new" disabled><span class="i" data-icon="ipod"></span>Send all</button>
+                </div>
+                <div id="ipod-pending" class="list compact"></div>
+            </div>
+            <div class="card">
+                <div class="card-head">
+                    <h2>Transfers</h2>
+                    <button type="button" class="btn ghost" id="ipod-clear-jobs">Clear finished</button>
+                </div>
+                <div id="ipod-jobs" class="list compact"></div>
+            </div>
+            <div class="card">
+                <h2>Options</h2>
+                <div class="form-rows">
+                    <label class="row"><span>Music playlist name<small>Sync this playlist to the iPod in Finder.</small></span>
+                        <input type="text" id="ipod_playlist_name" data-setting></label>
+                    <label class="row"><span>Audiobooks playlist name<small>Audiobooks go here, set to resume where you left off and skipped by shuffle.</small></span>
+                        <input type="text" id="ipod_audiobook_playlist_name" data-setting></label>
+                    <label class="row"><span>Copy straight onto the iPod<small>Works when the iPod is set to "Manually manage music" and Music is open.</small></span>
+                        <input type="checkbox" class="switch" id="ipod_copy_to_device" data-setting></label>
+                    <label class="row"><span>Send new downloads automatically<small>Every finished download goes to the iPod.</small></span>
+                        <input type="checkbox" class="switch" id="ipod_auto_send" data-setting></label>
+                    <label class="row"><span>Keep lossless files lossless<small>FLAC becomes Apple Lossless (larger) instead of 256k AAC.</small></span>
+                        <input type="checkbox" class="switch" id="ipod_lossless_to_alac" data-setting></label>
+                </div>
+            </div>
+        </section>
+
+        <!-- SETTINGS -->
+        <section class="view" data-view="settings" hidden>
+            <div class="view-head">
+                <div>
+                    <h1>Settings</h1>
+                    <p class="sub">Accounts, download paths and file tagging.</p>
+                </div>
+                <div class="head-actions">
+                    {% if config.use_webui_login %}
+                    <a class="btn ghost" href="/api/logout"><span class="i" data-icon="logout"></span>Log out</a>
+                    {% endif %}
+                    <button type="button" class="btn primary" id="settings-save"><span class="i" data-icon="check"></span>Save settings</button>
+                </div>
+            </div>
+            <div class="chips jump" id="settings-jump">
+                <a class="chip" href="#settings-accounts">Accounts</a>
+                <a class="chip" href="#settings-webui">Web UI</a>
+                <a class="chip" href="#settings-general">General</a>
+                <a class="chip" href="#settings-audio">Audio downloads</a>
+                <a class="chip" href="#settings-metadata">Metadata</a>
+                <a class="chip" href="#settings-video">Video downloads</a>
+            </div>
+            <div class="settings-panel">
+                {% include 'settings_panel.html' %}
+            </div>
+        </section>
+
+        <!-- ABOUT -->
+        <section class="view" data-view="about" hidden>
+            <div class="view-head">
+                <div>
+                    <h1>About</h1>
+                    <p class="sub">Version {{ version }} · {{ statistics }} downloaded</p>
+                </div>
+                <div class="head-actions">
+                    <button type="button" class="btn ghost" id="about-clear-cache"><span class="i" data-icon="trash"></span>Clear cache</button>
+                    <a class="btn ghost" href="/api/download/logs"><span class="i" data-icon="file"></span>Export logs</a>
+                    <a class="btn ghost" href="https://justin025.github.io/about.html" target="_blank" rel="noopener"><span class="i" data-icon="heart"></span>Donate</a>
+                </div>
+            </div>
+            <div class="card prose">
+                <h2>Disclaimer</h2>
+                <p>
+                    OnTheSpot is strictly intended for educational, private and fair use only in compliance with the
+                    <a href="https://www.copyright.gov/dmca/" target="_blank" rel="noopener">Digital Millennium Copyright Act (DMCA), Section 1201</a>.
+                    It is not affiliated with or endorsed by any music streaming services or platforms.
+                    The contributors / developers of OnTheSpot are not responsible for any misuse of the
+                    program or source code. Users are solely responsible for ensuring that their use of
+                    OnTheSpot complies with all relevant/applicable laws in their country. The creators
+                    and contributors of OnTheSpot assume no liability for any misuse of legal terms
+                    associated with the application or its source code. Licensed under GPL-2.0.
+                </p>
+                <p><a href="https://github.com/ots-downloader/onthespot/" target="_blank" rel="noopener">Project on GitHub</a></p>
+            </div>
+        </section>
+    </main>
+
+    <footer class="player" id="player" aria-label="Player">
+        <div class="now">
+            <img id="player-art" alt="" src="/icons/onthespot.png">
+            <div class="meta">
+                <div class="title" id="player-title">Nothing playing</div>
+                <div class="artist" id="player-artist">Pick a song in your Library</div>
+            </div>
+            <button type="button" class="icon-btn" id="player-ipod" title="Send to iPod" disabled><span class="i" data-icon="ipod"></span></button>
+        </div>
+        <div class="transport">
+            <div class="buttons">
+                <button type="button" class="icon-btn" id="player-shuffle" title="Shuffle"><span class="i" data-icon="shuffle"></span></button>
+                <button type="button" class="icon-btn" id="player-prev" title="Previous"><span class="i" data-icon="prev"></span></button>
+                <button type="button" class="play-btn" id="player-play" title="Play (space)"><span class="i" data-icon="play"></span></button>
+                <button type="button" class="icon-btn" id="player-next" title="Next"><span class="i" data-icon="next"></span></button>
+                <button type="button" class="icon-btn" id="player-repeat" title="Repeat"><span class="i" data-icon="repeat"></span></button>
+            </div>
+            <div class="seek">
+                <span id="player-time">0:00</span>
+                <input type="range" id="player-seek" min="0" max="1000" value="0" aria-label="Seek">
+                <span id="player-duration">0:00</span>
+            </div>
+        </div>
+        <div class="volume">
+            <button type="button" class="icon-btn" id="player-mute" title="Mute"><span class="i" data-icon="volume"></span></button>
+            <input type="range" id="player-volume" min="0" max="100" value="80" aria-label="Volume">
+        </div>
+    </footer>
+</div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<audio id="audio" preload="metadata"></audio>
+</body>
+</html>

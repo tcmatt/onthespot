@@ -131,6 +131,14 @@ class Config:
             "download_queue_show_unavailable": True, # Enable listed filter in download queue
             "download_queue_show_completed": True, # Enable listed filter in download queue
 
+            # iPod / Music.app Settings (Web UI)
+            "audiobook_path": "", # Audiobooks folder; empty means an "Audiobooks" folder inside the audio download path
+            "ipod_playlist_name": "OnTheSpot", # Music.app playlist that tracks sent to the iPod are added to
+            "ipod_audiobook_playlist_name": "Audiobooks", # Music.app playlist for audiobooks sent to the iPod
+            "ipod_copy_to_device": True, # Also copy tracks straight onto a manually managed iPod shown in Music.app
+            "ipod_auto_send": False, # Send every finished download to the iPod automatically
+            "ipod_lossless_to_alac": False, # Convert FLAC/WAV to ALAC instead of 256k AAC
+
             # Audio Download Settings
             "audio_download_path": os.path.join(os.path.expanduser("~"), "Music", "OnTheSpot"), # Root dir for audio downloads
             "track_file_format": "mp3", # Song track media format

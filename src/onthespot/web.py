@@ -7,8 +7,10 @@ import shutil
 import subprocess
 import sys
 import threading
+import tempfile
 import time
 import traceback
+import zipfile
 from flask import Flask, jsonify, render_template, redirect, request, send_file, url_for, flash, Response
 from flask_login import LoginManager, UserMixin, login_user, login_required, logout_user, current_user
 from .accounts import FillAccountPool, get_account_token
@@ -25,9 +27,11 @@ from .api.generic import generic_add_account
 from .downloader import DownloadWorker, RetryWorker
 from .otsconfig import cache_dir, config_dir, config
 from .parse_item import parsingworker, parse_url
-from .runtimedata import get_logger, account_pool, pending, download_queue, download_queue_lock, pending_lock
+from .runtimedata import get_logger, account_pool, pending, download_queue, download_queue_lock, pending_lock, parsing, parsing_lock, \
+    METADATA_ATTEMPTS, mark_metadata_failed, requeue_metadata_failure
 from .search import get_search_results
 from .utils import format_bytes
+from . import ipod, library
 
 logger = get_logger("web")
 os.environ['FLASK_ENV'] = 'production'
@@ -44,6 +48,7 @@ class QueueWorker(threading.Thread):
 
     def run(self):
         while True:
+            item = local_id = None
             try:
                 if pending:
                     local_id = next(iter(pending))
@@ -71,12 +76,25 @@ class QueueWorker(threading.Thread):
                                 'item_url': item_metadata["item_url"],
                                 'progress': 0
                             }
+                    else:
+                        raise RuntimeError('the service returned no details')
                 else:
                     time.sleep(0.2)
             except Exception as e:
-                logger.error(f"Unknown Exception for {item}: {str(e)}\nTraceback: {traceback.format_exc()}")
-                with pending_lock:
-                    pending[local_id] = item
+                if item is None:
+                    logger.error(f"Queue worker error: {e}\nTraceback: {traceback.format_exc()}")
+                    time.sleep(1)
+                    continue
+                attempts = item.get('attempts', 0) + 1
+                logger.error(f"Couldn't get details for {item} (attempt {attempts} of {METADATA_ATTEMPTS}): {e}\n"
+                             f"Traceback: {traceback.format_exc()}")
+                if attempts < METADATA_ATTEMPTS:
+                    item['attempts'] = attempts
+                    time.sleep(2 * attempts)  # back off rather than hammering the service
+                    with pending_lock:
+                        pending[local_id] = item
+                else:
+                    mark_metadata_failed(local_id, item, e)
 
 class User(UserMixin):
     def __init__(self, id):
@@ -95,7 +113,7 @@ def login():
     if not config.get('use_webui_login') or not config.get('webui_username'):
         user = User('guest')
         login_user(user)
-        return redirect(url_for('download_queue_page'))
+        return redirect(url_for('index'))
 
     if request.method == 'POST':
         username = request.form['username']
@@ -103,7 +121,7 @@ def login():
         if username == config.get('webui_username') and password == config.get('webui_password'):
             user = User(username)
             login_user(user)
-            return redirect(url_for('download_queue_page'))
+            return redirect(url_for('index'))
         flash('Invalid credentials, please try again.')
     return render_template('login.html')
 
@@ -121,43 +139,42 @@ def serve_icons(filename):
     return send_file(icon_path)
 
 
-@app.route('/')
-@login_required
-def index():
-    return redirect(url_for('download_queue_page'))
+VIEWS = ('search', 'library', 'downloads', 'ipod', 'settings', 'about')
 
 
-@app.route('/search')
-@login_required
-def search():
+def render_app(view):
     config_path = os.path.join(config_dir(), 'otsconfig.json')
     with open(config_path, 'r') as config_file:
         config_data = json.load(config_file)
-    return render_template('search.html', config=config_data)
+    for key in ('ipod_playlist_name', 'ipod_audiobook_playlist_name', 'ipod_copy_to_device', 'ipod_auto_send',
+                'ipod_lossless_to_alac', 'audiobook_path'):
+        config_data.setdefault(key, config.get(key))
+    client_keys = [k for k in config_data if k.startswith(('enable_search_', 'download_queue_show_', 'ipod_'))]
+    client_keys += ['audiobook_path']
+    client_keys += ['show_search_thumbnails', 'show_download_thumbnails', 'download_copy_btn', 'download_open_btn',
+                    'download_delete_btn', 'use_webui_login']
+    client_config = {k: config_data.get(k, config.get(k)) for k in client_keys}
+    return render_template('app.html', view=view, config=config_data, client_config=client_config, account_pool=account_pool,
+                           version=config.get("version"),
+                           statistics=f"{config.get('total_downloaded_items')} / {format_bytes(config.get('total_downloaded_data'))}")
+
+
+@app.route('/')
+@login_required
+def index():
+    return redirect(url_for('view_page', view='search'))
 
 
 @app.route('/download_queue')
 @login_required
 def download_queue_page():
-    config_path = os.path.join(config_dir(), 'otsconfig.json')
-    with open(config_path, 'r') as config_file:
-        config_data = json.load(config_file)
-    return render_template('download_queue.html', config=config_data)
+    return redirect(url_for('view_page', view='downloads'))
 
 
-@app.route('/settings')
+@app.route('/<any(search, library, downloads, ipod, settings, about):view>')
 @login_required
-def settings():
-    config_path = os.path.join(config_dir(), 'otsconfig.json')
-    with open(config_path, 'r') as config_file:
-        config_data = json.load(config_file)
-    return render_template('settings.html', config=config_data, account_pool=account_pool)
-
-
-@app.route('/about')
-@login_required
-def about():
-    return render_template('about.html', version=config.get("version"), statistics=f"{config.get('total_downloaded_items')} / {format_bytes(config.get('total_downloaded_data'))}")
+def view_page(view):
+    return render_app(view)
 
 
 @app.route('/api/search_results')
@@ -165,6 +182,7 @@ def about():
 def search_results():
     query = request.args.get('q')
 
+    requested = [t for t in request.args.get('types', '').split(',') if t]
     content_types = []
     if config.get('enable_search_tracks'):
         content_types.append('track')
@@ -180,6 +198,9 @@ def search_results():
         content_types.append('episode')
     if config.get('enable_search_audiobooks'):
         content_types.append('audiobook')
+
+    if requested:
+        content_types = [t for t in requested if t in ('track', 'playlist', 'album', 'artist', 'show', 'episode', 'audiobook')]
 
     results = get_search_results(query, content_types=content_types)
     return jsonify(results)
@@ -214,7 +235,9 @@ def cancel_items():
 @app.route('/api/retry_items', methods=['POST'])
 @login_required
 def retry_items():
-    for local_id, item in download_queue.items():
+    for local_id, item in list(download_queue.items()):
+        if item["item_status"] in ("Failed", "Cancelled") and requeue_metadata_failure(local_id):
+            continue
         if item["item_status"] in ("Failed", "Cancelled"):
             with download_queue_lock:
                 download_queue[local_id]['item_status'] = 'Waiting'
@@ -237,7 +260,13 @@ def restart():
 @login_required
 def get_items():
     with download_queue_lock:
-        return Response(json.dumps(download_queue, sort_keys=True), mimetype='application/json')
+        items = {local_id: dict(item) for local_id, item in download_queue.items()}
+    for item in items.values():
+        file_path = item.get('file_path')
+        if item.get('item_status') in ('Downloaded', 'Already Exists') and file_path \
+                and os.path.splitext(file_path)[1].lower() in library.AUDIO_EXTENSIONS:
+            item['library_id'] = library.track_id(file_path)
+    return Response(json.dumps(items, sort_keys=True), mimetype='application/json')
 
 @app.route('/api/cancel/<path:local_id>', methods=['POST'])
 @login_required
@@ -249,6 +278,8 @@ def cancel_item(local_id):
 @app.route('/api/retry/<path:local_id>', methods=['POST'])
 @login_required
 def retry_item(local_id):
+    if requeue_metadata_failure(local_id):
+        return jsonify(success=True)
     download_queue[local_id]['item_status'] = 'Waiting'
     return jsonify(success=True)
 
@@ -336,6 +367,199 @@ def clear_cache():
     return jsonify(success=True)
 
 
+@app.route('/api/library')
+@login_required
+def library_tracks():
+    sent = ipod.sent_records()
+    tracks = []
+    for track in library.get_tracks(force=request.args.get('rescan') == '1'):
+        track = library.public_track(track)
+        track['on_ipod'] = track['id'] in sent
+        tracks.append(track)
+    tracks.sort(key=lambda t: t['added'], reverse=True)
+    return jsonify(tracks=tracks, root=library.library_root(), audiobook_root=library.audiobook_root())
+
+
+@app.route('/api/library/stream/<track_id>')
+@login_required
+def library_stream(track_id):
+    track = library.get_track(track_id)
+    if not track:
+        return jsonify(error='Track not found'), 404
+    mimetype = library.MIME_TYPES.get(os.path.splitext(track['path'])[1].lower(), 'application/octet-stream')
+    return send_file(track['path'], mimetype=mimetype, conditional=True)
+
+
+@app.route('/api/library/cover/<track_id>')
+@login_required
+def library_cover(track_id):
+    cover = library.get_cover(track_id)
+    if not cover:
+        return send_file(os.path.join(config.app_root, 'resources', 'icons', 'onthespot.png'))
+    data, mime = cover
+    if mime is None:
+        response = send_file(data)
+    else:
+        response = Response(data, mimetype=mime)
+    response.headers['Cache-Control'] = 'private, max-age=3600'
+    return response
+
+
+@app.route('/api/library/upload_audiobook', methods=['POST'])
+@login_required
+def library_upload_audiobook():
+    """Save uploaded audiobook files into <audiobooks folder>/<book title>/."""
+    def clean(name):
+        name = ''.join(c for c in name if c not in '\\/:*?"<>|' and ord(c) >= 32).strip().strip('.')
+        return name[:150]
+    book = clean(request.form.get('book', ''))
+    files = request.files.getlist('files')
+    if not book or not files:
+        return jsonify(error='Give the book a title and choose at least one audio file'), 400
+    folder = os.path.join(library.audiobook_root(), book)
+    os.makedirs(folder, exist_ok=True)
+    saved = 0
+    for upload in files:
+        name = clean(os.path.basename(upload.filename or ''))
+        if not name or os.path.splitext(name)[1].lower() not in library.AUDIO_EXTENSIONS | {'.jpg', '.jpeg', '.png'}:
+            continue
+        upload.save(os.path.join(folder, name))
+        saved += 1
+    if not saved:
+        return jsonify(error='None of those files are audio files OnTheSpot can use'), 400
+    library.scan(force=True)
+    return jsonify(success=True, saved=saved, book=book)
+
+
+@app.route('/api/library/delete/<track_id>', methods=['DELETE'])
+@login_required
+def library_delete(track_id):
+    track = library.get_track(track_id)
+    if not track:
+        return jsonify(error='Track not found'), 404
+    os.remove(track['path'])
+    library.scan(force=True)
+    return jsonify(success=True)
+
+
+@app.route('/api/ipod/status')
+@login_required
+def ipod_status():
+    return jsonify(ipod.status())
+
+
+@app.route('/api/ipod/send', methods=['POST'])
+@login_required
+def ipod_send():
+    ids = (request.get_json(silent=True) or {}).get('ids', [])
+    return jsonify(success=True, jobs=ipod.enqueue(ids))
+
+
+@app.route('/api/ipod/jobs')
+@login_required
+def ipod_jobs():
+    return jsonify(ipod.get_jobs())
+
+
+@app.route('/api/ipod/clear_jobs', methods=['POST'])
+@login_required
+def ipod_clear_jobs():
+    ipod.clear_finished_jobs()
+    return jsonify(success=True)
+
+
+@app.route('/api/ipod/cancel/<job_id>', methods=['POST'])
+@login_required
+def ipod_cancel(job_id):
+    return jsonify(success=ipod.cancel(job_id))
+
+
+@app.route('/ipod-agent.py')
+def ipod_agent_script():
+    # The Mac helper; plain source, so it's served without a login to make setup a one-liner.
+    return send_file(os.path.join(config.app_root, 'ipod_agent.py'), mimetype='text/x-python',
+                     as_attachment=True, download_name='onthespot-ipod-agent.py')
+
+
+@app.route('/api/ipod/agent/heartbeat', methods=['POST'])
+@login_required
+def ipod_agent_heartbeat():
+    ipod.agent_heartbeat(request.get_json(silent=True) or {})
+    return jsonify(success=True)
+
+
+@app.route('/api/ipod/agent/next', methods=['POST'])
+@login_required
+def ipod_agent_next():
+    return jsonify(ipod.agent_next())
+
+
+@app.route('/api/ipod/agent/file/<job_id>')
+@login_required
+def ipod_agent_file(job_id):
+    try:
+        path, track = ipod.agent_file(job_id, raw=request.args.get('raw') == '1')
+    except KeyError as e:
+        return jsonify(error=str(e)), 404
+    except Exception as e:
+        return jsonify(error=str(e)), 500
+    return send_file(path, as_attachment=True, download_name=ipod.export_name(track, path))
+
+
+@app.route('/api/ipod/agent/report/<job_id>', methods=['POST'])
+@login_required
+def ipod_agent_report(job_id):
+    data = request.get_json(silent=True) or {}
+    try:
+        found = ipod.agent_report(job_id, data.get('status'), data.get('message', ''))
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+    return jsonify(success=found)
+
+
+@app.route('/api/ipod/eject', methods=['POST'])
+@login_required
+def ipod_eject():
+    mount = (request.get_json(silent=True) or {}).get('mount', '')
+    try:
+        ipod.eject(mount)
+    except Exception as e:
+        return jsonify(success=False, error=str(e)), 400
+    return jsonify(success=True)
+
+
+@app.route('/api/ipod/export')
+@login_required
+def ipod_export():
+    ids = [i for i in request.args.get('ids', '').split(',') if i]
+    tracks = [t for t in (library.get_track(i) for i in ids) if t]
+    if not tracks:
+        return jsonify(error='No tracks selected'), 400
+    try:
+        files = [(ipod.prepare_file(t), t) for t in tracks]
+    except Exception as e:
+        return jsonify(error=str(e)), 500
+    if len(files) == 1:
+        path, track = files[0]
+        return send_file(path, as_attachment=True, download_name=ipod.export_name(track, path))
+    archive = tempfile.NamedTemporaryFile(suffix='.zip', delete=False)
+    used = set()
+    with zipfile.ZipFile(archive, 'w', zipfile.ZIP_STORED) as zf:
+        for path, track in files:
+            name = ipod.export_name(track, path)
+            stem, ext = os.path.splitext(name)
+            n = 2
+            while name in used:
+                name = f"{stem} ({n}){ext}"
+                n += 1
+            used.add(name)
+            zf.write(path, name)
+    archive.close()
+    response = send_file(archive.name, as_attachment=True, download_name='OnTheSpot for iPod.zip')
+    response.call_on_close(lambda: os.remove(archive.name))
+    return response
+
+
 def main():
     config.migration()
     print(f'OnTheSpot Version: {config.get("version")}')
@@ -369,6 +593,8 @@ def main():
         retryworker.start()
 
     fill_account_pool.wait()
+
+    ipod.ensure_started()
 
     if config.get('mirror_spotify_playback'):
         mirrorplayback = MirrorSpotifyPlayback()

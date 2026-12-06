@@ -1,44 +1,7 @@
-<!DOCTYPE html>
-<html lang="en">
-    <head>
-        <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>OnTheSpot - Settings</title>
-        <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-        <link rel="icon" href="{{ url_for('static', filename='favicon.ico') }}" type="image/x-icon">
-        <script src="{{ url_for('static', filename='utils.js') }}" defer></script>
-    </head>
-    <body>
-        <div class="header">
-            <ul>
-                <li class="hide-on-mobile"><a href="https://github.com/ots-downloader/onthespot/" target="_blank">OnTheSpot</a></li>
-                <li><a href="/search">Search</a></li>
-                <li><a href="/download_queue">Downloads</a></li>
-                <li><a class="active" href="/settings">Settings</a></li>
-                <li><a href="/about">About</a></li>
-            </ul>
-        </div>
 
-        <br>
-        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 15px;">
-            <div style="display: flex; align-items: center;">
-                <h2>Account Pool</h2>
-            </div>
-
-            <div style="display: flex; align-items: center;">
-                {% if config.use_webui_login%}
-                <button class="download-action-button"  onclick="window.location.href='/api/logout';">
-                    <img src="/icons/leave.png" loading="lazy" style="width: 20px; height: 20px;">
-                </button>
-                {% endif %}
-                <button class="download-action-button"  onclick="updateSettings(returnSettingsData())">
-                    <img src="/icons/save.png" loading="lazy" style="width: 20px; height: 20px;">
-                </button>
-            </div>
-        </div>
-
+        <h2 id="settings-accounts">Accounts</h2>
         <form>
-            <table>
+            <table class="data-table">
                 <thead>
                     <tr>
                         <th>Active</th>
@@ -68,7 +31,7 @@
                         <td>{{ account.bitrate }}</td>
                         <td>{{ account.status|capitalize }}</td>
                         <td class="hide-on-mobile">
-                            <button value="{{ account.uuid }}" class="download-action-button" onclick="removeAccount(this.value)">
+                            <button type="button" value="{{ account.uuid }}" class="icon-btn" title="Remove account" onclick="removeAccount(this.value)">
                                 <img src="/icons/trash.png" loading="lazy">
                             </button>
                         </td>
@@ -78,7 +41,7 @@
             </table>
         </form>
 
-        <div style="display: flex; align-items: center; margin-top: 20px;">
+        <div class="add-account">
             <select id="login_services" style="width: auto;" onchange="handleServiceChange()" class="hide-on-mobile">
                 <option value="" disabled>Audio:</option>
                 <option value="apple_music">Apple Music</option>
@@ -103,7 +66,7 @@
 
         <form id="settings-form">
 
-            <h2>Web UIs</h2>
+            <h2 id="settings-webui">Web UIs</h2>
             <table>
                 <tr>
                     <td style="width: 50%;">
@@ -131,7 +94,7 @@
                 </tr>
             </table>
 
-            <h2>General</h2>
+            <h2 id="settings-general">General</h2>
 
             <table style="width: 100%;">
                 <tr>
@@ -320,7 +283,7 @@
                 </tr>
             </table>
 
-            <h2>Audio Downloads</h2>
+            <h2 id="settings-audio">Audio Downloads</h2>
 
             <table>
                 <tr>
@@ -493,7 +456,7 @@
                 </tr>
             </table>
 
-            <h2>Audio Metadata</h2>
+            <h2 id="settings-metadata">Audio Metadata</h2>
 
             <table>
                 <tr>
@@ -802,7 +765,7 @@
                 </tr>
             </table>
 
-            <h2>Video Downloads</h2>
+            <h2 id="settings-video">Video Downloads</h2>
             <table>
                 <tr>
                     <td style="width: 50%;">
@@ -1124,7 +1087,7 @@
                 .then(response => response.json())
                 .then(data => {
                     console.log('Success:', data);
-                    alert('Account added successfully! Please restart the app.');
+                    toast('Account added. Restart the app to use it.');
                 })
                 .catch((error) => {
                     console.error('Error:', error);
@@ -1136,10 +1099,8 @@
                 })
                 .then(response => {
                     if (response.ok) {
-                        alert('Account removed successfully! Please restart the app.');
+                        toast('Account removed. Restart the app to apply.');
                     }
                 })
             }
         </script>
-    </body>
-</html>

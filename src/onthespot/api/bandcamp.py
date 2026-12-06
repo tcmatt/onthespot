@@ -122,9 +122,14 @@ def bandcamp_get_track_metadata(_, url):
         except json.JSONDecodeError:
             track_data[attribute_name] = decoded_value
 
+    if not isinstance(track_data.get('tralbum'), dict):
+        if 'Client Challenge' in track_webpage:
+            raise RuntimeError('Bandcamp showed a bot check instead of the track page')
+        raise RuntimeError("Bandcamp's page for this track had no track details")
+
     # Year
     year = ''
-    match = re.search(r"\d{1,2} \w+ (\d{4})", track_data.get('tralbum', {}).get('current', {}).get('publish_date'))
+    match = re.search(r"\d{1,2} \w+ (\d{4})", track_data.get('tralbum', {}).get('current', {}).get('publish_date') or '')
     if match:
         year = match.group(1)
 
