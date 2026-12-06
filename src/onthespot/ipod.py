@@ -262,20 +262,25 @@ def cancel(job_id):
     return True
 
 
-def enqueue(track_ids):
+def enqueue(track_ids, playlist=None):
+    """Queue songs for the iPod. With a playlist name, they also go into that playlist on the
+    iPod, in the order given; songs already on the iPod are added to the playlist, not copied again."""
     ensure_started()
     queued = []
     agent_mode = mode() == 'agent'
-    for tid in track_ids:
+    for position, tid in enumerate(track_ids, 1):
         track = get_track(tid)
         if not track:
             continue
         with _jobs_lock:
-            if any(j['track_id'] == tid and j['status'] not in FINISHED for j in _jobs.values()):
+            if any(j['track_id'] == tid and j.get('playlist') == playlist and j['status'] not in FINISHED
+                   for j in _jobs.values()):
                 continue  # already on its way
             job = {'job_id': uuid.uuid4().hex[:12], 'track_id': tid, 'title': track['title'],
                    'artist': track['artist'], 'status': 'waiting' if agent_mode else 'queued',
                    'message': 'Waiting for your Mac' if agent_mode else '', 'time': time.time()}
+            if playlist:
+                job.update(playlist=playlist, position=position)
             _jobs[job['job_id']] = job
         if not agent_mode:
             _local_queue.append(job['job_id'])
@@ -287,18 +292,21 @@ def enqueue(track_ids):
 
 # ---------------------------------------------------------------- local mode worker
 
-def playlist_for(track):
+def playlist_for(track, job=None):
+    if job and job.get('playlist'):
+        return job['playlist']
     if track.get('kind') == 'audiobook':
         return config.get('ipod_audiobook_playlist_name') or 'Audiobooks'
     return config.get('ipod_playlist_name') or 'OnTheSpot'
 
 
-def _deliver_locally(job_id, track):
+def _deliver_locally(job_id, track, job):
     _update(job_id, status='converting' if needs_conversion(track) else 'adding')
     path = prepare_file(track)
     _update(job_id, status='adding')
-    return ipod_agent.add_with_music_app(path, playlist_for(track), config.get('ipod_copy_to_device'),
-                                         audiobook=track.get('kind') == 'audiobook')
+    return ipod_agent.add_with_music_app(path, playlist_for(track, job), config.get('ipod_copy_to_device'),
+                                         audiobook=track.get('kind') == 'audiobook',
+                                         device_playlist=job.get('playlist') or '')
 
 
 def _worker():
@@ -311,11 +319,12 @@ def _worker():
                 if not job or job['status'] != 'queued':
                     continue
                 tid = job['track_id']
+                job = dict(job)
             track = get_track(tid)
             try:
                 if not track:
                     raise RuntimeError('The file is no longer in the library')
-                _update(job_id, status='done', message=_deliver_locally(job_id, track))
+                _update(job_id, status='done', message=_deliver_locally(job_id, track, job))
                 _mark_sent(tid)
             except Exception as e:
                 logger.error(f"Sending {tid} to iPod failed: {e}")
@@ -353,7 +362,9 @@ def agent_next():
                     'track_number': track['track_number'], 'filename': export_name(track, 'x' + ext),
                     'filename_raw': os.path.basename(track['path']),
                     'kind': track.get('kind', 'music'), 'book': track.get('book'), 'author': track.get('author'),
-                    'playlist': playlist_for(track),
+                    'playlist': playlist_for(track, job),
+                    'device_playlist': job.get('playlist') or '',
+                    'playlist_position': job.get('position') or 0,
                     'copy_to_device': bool(config.get('ipod_copy_to_device')),
                 }
                 break

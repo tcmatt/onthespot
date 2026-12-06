@@ -31,7 +31,7 @@ from .runtimedata import get_logger, account_pool, pending, download_queue, down
     METADATA_ATTEMPTS, mark_metadata_failed, requeue_metadata_failure
 from .search import get_search_results
 from .utils import format_bytes
-from . import ipod, library
+from . import ipod, library, playlists
 
 logger = get_logger("web")
 os.environ['FLASK_ENV'] = 'production'
@@ -500,8 +500,69 @@ def library_delete(track_id):
     if not track:
         return jsonify(error='Track not found'), 404
     os.remove(track['path'])
+    playlists.forget_track(track_id)
     library.scan(force=True)
     return jsonify(success=True)
+
+
+@app.route('/api/playlists')
+@login_required
+def playlists_list():
+    return jsonify(playlists.get_all())
+
+
+@app.route('/api/playlists', methods=['POST'])
+@login_required
+def playlists_create():
+    data = request.get_json(silent=True) or {}
+    try:
+        return jsonify(playlists.create(data.get('name'), data.get('ids', [])))
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+
+
+@app.route('/api/playlists/<playlist_id>', methods=['POST'])
+@login_required
+def playlists_update(playlist_id):
+    """Rename ({"name"}) and/or reorder or remove songs ({"ids": [...] in the new order})."""
+    data = request.get_json(silent=True) or {}
+    try:
+        return jsonify(playlists.update(playlist_id, name=data.get('name'), track_ids=data.get('ids')))
+    except KeyError:
+        return jsonify(error='Playlist not found'), 404
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+
+
+@app.route('/api/playlists/<playlist_id>/add', methods=['POST'])
+@login_required
+def playlists_add(playlist_id):
+    try:
+        added = playlists.add(playlist_id, (request.get_json(silent=True) or {}).get('ids', []))
+    except KeyError:
+        return jsonify(error='Playlist not found'), 404
+    return jsonify(success=True, added=added)
+
+
+@app.route('/api/playlists/<playlist_id>', methods=['DELETE'])
+@login_required
+def playlists_delete(playlist_id):
+    if not playlists.delete(playlist_id):
+        return jsonify(error='Playlist not found'), 404
+    return jsonify(success=True)
+
+
+@app.route('/api/playlists/<playlist_id>/send', methods=['POST'])
+@login_required
+def playlists_send(playlist_id):
+    """Send a playlist's songs to the iPod and build the same playlist there."""
+    playlist = playlists.get(playlist_id)
+    if not playlist:
+        return jsonify(error='Playlist not found'), 404
+    ids = [tid for tid in playlist['track_ids'] if library.get_track(tid)]
+    if not ids:
+        return jsonify(error='This playlist has no songs in your library'), 400
+    return jsonify(success=True, jobs=ipod.enqueue(ids, playlist=playlist['name']))
 
 
 @app.route('/api/ipod/status')

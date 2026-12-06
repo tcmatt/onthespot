@@ -31,7 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-AGENT_VERSION = 1
+AGENT_VERSION = 2
 NON_DEVICE_KINDS = ('library', 'radio', 'cd', 'store', 'apple music', 'shared')
 LABEL = 'com.onthespot.ipod-agent'
 SUPPORT_DIR = os.path.expanduser('~/Library/Application Support/OnTheSpot')
@@ -93,11 +93,34 @@ COPY_TO_DEVICE = '''
 on run argv
     set trackID to item 1 of argv
     set deviceName to item 2 of argv
+    set playlistName to item 3 of argv
     tell application "Music"
         set theTrack to (first track of library playlist 1 whose persistent ID is trackID)
-        duplicate theTrack to library playlist 1 of source deviceName
+        set theDevice to source deviceName
+        set tName to name of theTrack
+        set tArtist to artist of theTrack
+        set tAlbum to album of theTrack
+        -- Don't put a second copy on the iPod if it already has this song.
+        set existing to (every track of library playlist 1 of theDevice whose name is tName and artist is tArtist and album is tAlbum)
+        if (count of existing) is 0 then
+            set deviceTrack to duplicate theTrack to library playlist 1 of theDevice
+            set outcome to "copied"
+        else
+            set deviceTrack to item 1 of existing
+            set outcome to "already there"
+        end if
+        if playlistName is not "" then
+            if not (exists user playlist playlistName of theDevice) then
+                make new user playlist at theDevice with properties {name:playlistName}
+            end if
+            set devicePlaylist to user playlist playlistName of theDevice
+            set deviceID to persistent ID of deviceTrack
+            if (count of (every track of devicePlaylist whose persistent ID is deviceID)) is 0 then
+                duplicate deviceTrack to devicePlaylist
+            end if
+        end if
     end tell
-    return "ok"
+    return outcome
 end run
 '''
 
@@ -121,8 +144,9 @@ def music_app_devices():
     return devices
 
 
-def add_with_music_app(path, playlist, copy_to_device=True, audiobook=False):
-    """Add a file to a Music playlist and copy it onto the first iPod Music shows. Returns a message."""
+def add_with_music_app(path, playlist, copy_to_device=True, audiobook=False, device_playlist=''):
+    """Add a file to a Music playlist and copy it onto the first iPod Music shows (into
+    device_playlist there too, if given). Returns a message."""
     persistent_id = osascript(ADD_TO_MUSIC, path, playlist, '1' if audiobook else '0')
     message = f'Added to the "{playlist}" playlist in Music'
     if copy_to_device:
@@ -130,8 +154,10 @@ def add_with_music_app(path, playlist, copy_to_device=True, audiobook=False):
         if devices:
             device = devices[0]['name']
             try:
-                osascript(COPY_TO_DEVICE, persistent_id, device, timeout=600)
-                message = f'Copied to {device}'
+                outcome = osascript(COPY_TO_DEVICE, persistent_id, device, device_playlist or '', timeout=600).strip()
+                message = f'Already on {device}' if outcome == 'already there' else f'Copied to {device}'
+                if device_playlist:
+                    message += f', in the "{device_playlist}" playlist'
             except Exception as e:
                 message += f' (copy to {device} failed: {e}. Is it set to manually manage music?)'
     return message
@@ -180,7 +206,32 @@ def copy_to_rockbox(src, ipod, job):
     dest = os.path.join(folder, name)
     shutil.copyfile(src, dest + '.part')
     os.replace(dest + '.part', dest)
-    return f"Copied to {ipod['name']} (Rockbox)"
+    message = f"Copied to {ipod['name']} (Rockbox)"
+    if job.get('device_playlist'):
+        add_to_rockbox_playlist(ipod, job['device_playlist'], job.get('playlist_position') or 0, dest)
+        message += f', in the "{job["device_playlist"]}" playlist'
+    return message
+
+
+def add_to_rockbox_playlist(ipod, name, position, song_path):
+    """Keep /Playlists/<name>.m3u8 in playlist order as its songs arrive one at a time.
+    A hidden sidecar file remembers each song's position."""
+    folder = os.path.join(ipod['mount'], 'Playlists')
+    os.makedirs(folder, exist_ok=True)
+    base = safe_name(name, 'Playlist')
+    order_file = os.path.join(folder, f'.{base}.order.json')
+    try:
+        with open(order_file) as f:
+            order = json.load(f)
+    except (OSError, ValueError):
+        order = {}
+    entry = '/' + os.path.relpath(song_path, ipod['mount']).replace(os.sep, '/')
+    order = {k: v for k, v in order.items() if v != entry}
+    order[str(position or (max(map(int, order), default=0) + 1))] = entry
+    with open(order_file, 'w') as f:
+        json.dump(order, f)
+    with open(os.path.join(folder, base + '.m3u8'), 'w', encoding='utf-8') as f:
+        f.write('#EXTM3U\n' + ''.join(order[k] + '\n' for k in sorted(order, key=int)))
 
 
 # ---------------------------------------------------------------- talking to OnTheSpot
@@ -244,7 +295,8 @@ def process(server, job, music, mounted, keep_dir):
         server.download(f"/api/ipod/agent/file/{job_id}", dest + '.part')
         os.replace(dest + '.part', dest)
         return add_with_music_app(dest, job.get('playlist') or 'OnTheSpot', job.get('copy_to_device', True),
-                                  audiobook=job.get('kind') == 'audiobook')
+                                  audiobook=job.get('kind') == 'audiobook',
+                                  device_playlist=job.get('device_playlist') or '')
 
 
 def run(args):

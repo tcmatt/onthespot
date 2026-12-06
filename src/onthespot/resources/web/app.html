@@ -80,8 +80,10 @@
                     <div class="segmented" id="library-mode">
                         <button type="button" data-mode="songs" class="on">Songs</button>
                         <button type="button" data-mode="albums">Albums</button>
+                        <button type="button" data-mode="playlists">Playlists</button>
                         <button type="button" data-mode="books">Audiobooks</button>
                     </div>
+                    <button type="button" class="btn ghost" id="library-new-playlist" hidden><span class="i" data-icon="plus"></span>New playlist</button>
                     <button type="button" class="btn ghost" id="library-upload" hidden><span class="i" data-icon="plus"></span>Add audiobook</button>
                     <input type="file" id="library-upload-input" multiple accept="audio/*,.m4b,.mp3,.m4a,.flac,.ogg,.opus,image/jpeg,image/png" hidden>
                     <button type="button" class="btn ghost" id="library-rescan" title="Rescan download folder"><span class="i" data-icon="retry"></span>Rescan</button>
@@ -105,6 +107,7 @@
                 <span id="library-selection-count"></span>
                 <button type="button" class="btn" id="sel-play"><span class="i" data-icon="play"></span>Play</button>
                 <button type="button" class="btn primary" id="sel-ipod"><span class="i" data-icon="ipod"></span>Send to iPod</button>
+                <button type="button" class="btn" id="sel-playlist"><span class="i" data-icon="playlist"></span>Add to playlist</button>
                 <button type="button" class="btn" id="sel-export"><span class="i" data-icon="file"></span>Download for iPod</button>
                 <button type="button" class="btn ghost" id="sel-clear">Clear</button>
             </div>
@@ -290,6 +293,20 @@
             <button type="submit" class="btn">Use link</button>
         </form>
     </div>
+</dialog>
+<dialog class="dialog narrow" id="playlist-dialog" aria-labelledby="playlist-dialog-title">
+    <form method="dialog" class="dialog-head">
+        <div>
+            <h2 id="playlist-dialog-title">Add to playlist</h2>
+            <p class="sub" id="playlist-dialog-sub"></p>
+        </div>
+        <button class="icon-btn" value="cancel" title="Close" aria-label="Close"><span class="i" data-icon="stop"></span></button>
+    </form>
+    <div class="playlist-choices" id="playlist-choices"></div>
+    <form class="dialog-foot cover-url" id="playlist-new-form">
+        <input type="text" id="playlist-new-name" placeholder="New playlist name" maxlength="100" autocomplete="off">
+        <button type="submit" class="btn primary"><span class="i" data-icon="plus"></span>Create</button>
+    </form>
 </dialog>
 <div class="toasts" id="toasts" aria-live="polite"></div>
 <audio id="audio" preload="metadata"></audio>

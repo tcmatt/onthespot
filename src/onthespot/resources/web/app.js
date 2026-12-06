@@ -19,6 +19,8 @@ const ICON_PATHS = {
     volume: '<path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/>',
     mute: '<path d="M11 5 6 9H2v6h4l5 4z"/><path d="m22 9-6 6M16 9l6 6"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
+    playlist: '<path d="M3 6h12M3 12h12M3 18h7"/><path d="M18 13v8M14 17h8"/>',
+    minus: '<path d="M5 12h14"/>',
     check: '<path d="m5 12 5 5L20 7"/>',
     link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
     trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m19 6-1 14H6L5 6"/>',
@@ -317,18 +319,95 @@ async function sendToIpod(ids) {
     ids = [...new Set(ids)].filter(Boolean);
     if (!ids.length) return;
     try {
-        const result = await api.post('/api/ipod/send', { ids });
-        const n = result.jobs.length;
-        if (!n) { toast('Already on its way to the iPod'); return; }
-        const what = n === 1 ? 'Song' : `${n} songs`;
-        const waiting = ipodStatus && ipodStatus.mode === 'agent' && !(ipodStatus.agent && ipodStatus.agent.connected);
-        toast(waiting ? `${what} queued for the iPod. They'll transfer once the helper on your Mac is running.`
-                      : `${what} on the way to your iPod…`, 'ok');
-        pollIpodJobs();
+        reportSent((await api.post('/api/ipod/send', { ids })).jobs.length);
     } catch (e) {
         toast(`Couldn't send to iPod: ${e.message}`, 'bad');
     }
 }
+
+function reportSent(n, playlistName) {
+    if (!n) { toast('Already on its way to the iPod'); return; }
+    const what = playlistName ? `“${playlistName}” (${plural(n, 'song')})` : n === 1 ? 'Song' : `${n} songs`;
+    const waiting = ipodStatus && ipodStatus.mode === 'agent' && !(ipodStatus.agent && ipodStatus.agent.connected);
+    toast(waiting ? `${what} queued for the iPod. It'll transfer once the helper on your Mac is running.`
+                  : `${what} on the way to your iPod…`, 'ok');
+    pollIpodJobs();
+}
+
+// ---------------------------------------------------------------- playlists (shared)
+let playlists = [];
+const playlistListeners = [];
+async function loadPlaylists() {
+    try { playlists = await api.get('/api/playlists'); } catch (e) { return; }
+    playlistListeners.forEach(fn => fn());
+}
+const playlistTracks = p => p.track_ids.map(id => libraryById.get(id)).filter(Boolean);
+
+// Up to four different album covers from a playlist, as a 2×2 grid.
+function mosaic(tracks) {
+    const covers = [];
+    for (const t of tracks) {
+        if (t.has_cover && !covers.some(c => c.album === t.album)) covers.push(t);
+        if (covers.length === 4) break;
+    }
+    if (covers.length < 4) return el('div', { class: 'mosaic single' }, img(covers[0] ? coverUrl(covers[0].id) : null, ''));
+    return el('div', { class: 'mosaic' }, covers.map(t => img(coverUrl(t.id), '')));
+}
+
+async function sendPlaylistToIpod(p) {
+    try {
+        reportSent((await api.post(`/api/playlists/${encodeURIComponent(p.id)}/send`)).jobs.length, p.name);
+    } catch (e) {
+        toast(`Couldn't send to iPod: ${e.message}`, 'bad');
+    }
+}
+
+const PlaylistPicker = (() => {
+    const dialog = $('playlist-dialog');
+    let ids = [];
+    let onCreated = null;
+
+    async function addTo(p) {
+        try {
+            const result = await api.post(`/api/playlists/${encodeURIComponent(p.id)}/add`, { ids });
+            dialog.close();
+            toast(result.added ? `Added ${plural(result.added, 'song')} to “${p.name}”` : `Already in “${p.name}”`, 'ok');
+            loadPlaylists();
+        } catch (e) { toast(`Couldn't add to the playlist: ${e.message}`, 'bad'); }
+    }
+
+    // open(ids) asks which playlist to add songs to; open([], callback) just makes a new one.
+    function open(trackIds, created = null) {
+        ids = [...new Set(trackIds)].filter(Boolean);
+        onCreated = created;
+        const choosing = ids.length > 0;
+        $('playlist-dialog-title').textContent = choosing ? 'Add to playlist' : 'New playlist';
+        $('playlist-dialog-sub').textContent = choosing ? plural(ids.length, 'song') : '';
+        $('playlist-choices').hidden = !choosing;
+        $('playlist-new-name').value = '';
+        $('playlist-choices').replaceChildren(...(choosing ? playlists : []).map(p => {
+            const tracks = playlistTracks(p);
+            return el('button', { type: 'button', class: 'playlist-choice', onclick: () => addTo(p) }, mosaic(tracks),
+                el('div', { class: 't-main' }, el('div', { class: 't-title' }, p.name), el('div', { class: 't-sub' }, plural(tracks.length, 'song'))));
+        }));
+        dialog.showModal();
+        if (!choosing || !playlists.length) $('playlist-new-name').focus();
+    }
+
+    $('playlist-new-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const name = $('playlist-new-name').value.trim();
+        if (!name) return;
+        try {
+            const p = await api.post('/api/playlists', { name, ids });
+            dialog.close();
+            toast(ids.length ? `Created “${p.name}” with ${plural(ids.length, 'song')}` : `Created “${p.name}”`, 'ok');
+            await loadPlaylists();
+            if (onCreated) onCreated(p);
+        } catch (err) { toast(err.message, 'bad'); }
+    });
+    return { open };
+})();
 
 function exportForIpod(ids) {
     toast('Preparing iPod-ready files… your download will start shortly');
@@ -509,6 +588,8 @@ const Library = (() => {
     let mode = 'songs';
     let albumKey = null;
     let bookKey = null;
+    let playlistId = null;
+    let dragFrom = null;
     let limit = 300;
     let visible = [];
 
@@ -516,10 +597,19 @@ const Library = (() => {
     const bookOf = t => `${t.author || ''}\u0000${t.book || t.album || ''}`;
     const isBook = t => t.kind === 'audiobook';
 
+    const currentPlaylist = () => playlists.find(p => p.id === playlistId);
+    const canReorder = () => !$('library-filter').value.trim() && !$('library-not-on-ipod').checked;
+
     function filtered() {
         const q = $('library-filter').value.trim().toLowerCase();
         const notOnIpod = $('library-not-on-ipod').checked;
         const wantBooks = mode === 'books';
+        const matches = t => !q || `${t.title} ${t.artist} ${t.album} ${t.album_artist} ${t.genre} ${t.book || ''}`.toLowerCase().includes(q);
+        if (mode === 'playlists') {
+            // A playlist keeps its own order, and may hold songs and chapters alike.
+            const p = currentPlaylist();
+            return p ? playlistTracks(p).filter(t => !(notOnIpod && t.on_ipod) && matches(t)) : [];
+        }
         let tracks = library.filter(t => {
             if (isBook(t) !== wantBooks) return false;
             if (albumKey !== null && albumOf(t) !== albumKey) return false;
@@ -552,6 +642,7 @@ const Library = (() => {
             updateSelectionBar();
         });
         row.addEventListener('dblclick', () => Player.playTracks(visible, index));
+        if (playlistId && canReorder()) makeDraggable(row, track);
         const sub = [track.artist, track.year].filter(Boolean).join(' · ');
         row.append(
             el('td', { class: 'c-check' }, checkbox),
@@ -566,9 +657,58 @@ const Library = (() => {
                 track.on_ipod
                     ? iconButton('check', 'Sent to iPod (send again)', () => sendToIpod([track.id]), { class: 'done' })
                     : iconButton('ipod', 'Send to iPod', () => sendToIpod([track.id])),
+                iconButton('playlist', 'Add to playlist', () => PlaylistPicker.open([track.id])),
                 iconButton('file', 'Download for iPod', () => exportForIpod([track.id])),
-                iconButton('trash', 'Delete file', () => remove(track)))));
+                playlistId
+                    ? iconButton('minus', 'Remove from this playlist', () => removeFromPlaylist(track.id))
+                    : iconButton('trash', 'Delete file', () => remove(track)))));
         return row;
+    }
+
+    async function savePlaylistOrder(p, ids, undo) {
+        p.track_ids = ids;  // show it straight away
+        render();
+        try {
+            await api.post(`/api/playlists/${encodeURIComponent(p.id)}`, { ids });
+        } catch (e) {
+            toast(`Couldn't save the playlist: ${e.message}`, 'bad');
+            p.track_ids = undo;
+            render();
+        }
+    }
+
+    function removeFromPlaylist(tid) {
+        const p = currentPlaylist();
+        if (p) savePlaylistOrder(p, p.track_ids.filter(id => id !== tid), p.track_ids);
+    }
+
+    // Drag a song up or down a playlist to reorder it.
+    function makeDraggable(row, track) {
+        row.draggable = true;
+        const clearMarks = () => content.querySelectorAll('.drop-before, .drop-after').forEach(r => r.classList.remove('drop-before', 'drop-after'));
+        const dropsAfter = e => { const box = row.getBoundingClientRect(); return e.clientY > box.top + box.height / 2; };
+        row.addEventListener('dragstart', e => {
+            dragFrom = track.id;
+            row.classList.add('dragging');
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', track.id);
+        });
+        row.addEventListener('dragend', () => { dragFrom = null; row.classList.remove('dragging'); clearMarks(); });
+        row.addEventListener('dragover', e => {
+            if (!dragFrom || dragFrom === track.id) return;
+            e.preventDefault();
+            clearMarks();
+            row.classList.add(dropsAfter(e) ? 'drop-after' : 'drop-before');
+        });
+        row.addEventListener('drop', e => {
+            e.preventDefault();
+            const p = currentPlaylist();
+            const moving = dragFrom;
+            if (!p || !moving || moving === track.id) return;
+            const ids = p.track_ids.filter(id => id !== moving);
+            ids.splice(ids.indexOf(track.id) + (dropsAfter(e) ? 1 : 0), 0, moving);
+            savePlaylistOrder(p, ids, p.track_ids);
+        });
     }
 
     async function remove(track) {
@@ -583,6 +723,13 @@ const Library = (() => {
 
     function renderSongs(tracks) {
         visible = tracks;
+        if (!tracks.length && playlistId) {
+            const empty = currentPlaylist() && !currentPlaylist().track_ids.length;
+            content.replaceChildren(el('div', { class: 'empty' }, el('span', { class: 'i big', icon: 'playlist' }),
+                el('h3', {}, empty ? 'This playlist is empty' : 'No songs match'),
+                el('p', {}, empty ? 'Go to Songs or Albums, tick some songs and click “Add to playlist”.' : 'Try a different filter.')));
+            return;
+        }
         if (!tracks.length) {
             content.replaceChildren(el('div', { class: 'empty' }, el('span', { class: 'i big', icon: 'library' }),
                 el('h3', {}, library.length ? 'No songs match' : 'Your library is empty'),
@@ -595,7 +742,7 @@ const Library = (() => {
             render();
         });
         const shown = tracks.slice(0, limit);
-        const table = el('table', { class: 'songs' },
+        const table = el('table', { class: playlistId && canReorder() ? 'songs reorderable' : 'songs' },
             el('thead', {}, el('tr', {},
                 el('th', { class: 'c-check' }, allBox), el('th', { class: 'c-title' }, 'Title'), el('th', { class: 'c-album' }, 'Album'),
                 el('th', { class: 'c-fmt' }, 'Type'), el('th', { class: 'c-dur' }, 'Time'), el('th', { class: 'c-act' }, ''))),
@@ -660,6 +807,80 @@ const Library = (() => {
         content.replaceChildren(el('div', { class: 'grid' }, tiles));
     }
 
+    function renderPlaylists() {
+        if (!playlists.length) {
+            content.replaceChildren(el('div', { class: 'empty' }, el('span', { class: 'i big', icon: 'playlist' }),
+                el('h3', {}, 'No playlists yet'),
+                el('p', {}, 'Make one here, or tick songs in Songs or Albums and click “Add to playlist”.'),
+                el('button', { type: 'button', class: 'btn primary', onclick: newPlaylist }, ic('plus'), 'New playlist')));
+            return;
+        }
+        const q = $('library-filter').value.trim().toLowerCase();
+        const shown = playlists.filter(p => !q || p.name.toLowerCase().includes(q));
+        const tiles = shown.map(p => {
+            const tracks = playlistTracks(p);
+            const total = tracks.reduce((sum, t) => sum + (t.duration || 0), 0);
+            const fab = el('button', { type: 'button', class: 'fab', title: 'Play', 'aria-label': `Play ${p.name}` }, ic('play'));
+            fab.addEventListener('click', event => { event.stopPropagation(); if (tracks.length) Player.playTracks(tracks, 0); });
+            return el('div', { class: 'tile clickable', onclick: () => openPlaylist(p.id) },
+                el('div', { class: 'cover' }, mosaic(tracks), tracks.length ? fab : null),
+                el('div', { class: 't-title' }, p.name),
+                el('div', { class: 't-sub' }, [plural(tracks.length, 'song'), total ? fmtTime(total) : null].filter(Boolean).join(' · ')));
+        });
+        content.replaceChildren(shown.length ? el('div', { class: 'grid' }, tiles) : el('div', { class: 'empty' }, el('h3', {}, 'No playlists match')));
+    }
+
+    function newPlaylist() {
+        PlaylistPicker.open([], p => { setMode('playlists'); openPlaylist(p.id); });
+    }
+
+    function closePlaylist() {
+        playlistId = null;
+        $('library-album-crumb').hidden = true;
+        render();
+    }
+
+    function playlistCrumb() {
+        const p = currentPlaylist();
+        const crumb = $('library-album-crumb');
+        const tracks = playlistTracks(p);
+        const total = tracks.reduce((sum, t) => sum + (t.duration || 0), 0);
+        crumb.replaceChildren(`${p.name} · ${plural(tracks.length, 'song')}${total ? ` · ${fmtTime(total)}` : ''}`,
+            el('button', { type: 'button', class: 'btn small', disabled: !tracks.length, onclick: () => Player.playTracks(tracks, 0) }, ic('play'), 'Play'),
+            el('button', { type: 'button', class: 'btn small primary', disabled: !tracks.length, onclick: () => sendPlaylistToIpod(p) }, ic('ipod'), 'Send playlist to iPod'),
+            el('button', { type: 'button', class: 'btn small', onclick: () => renamePlaylist(p) }, 'Rename'),
+            iconButton('trash', 'Delete playlist', () => deletePlaylist(p)),
+            iconButton('stop', 'Back to all playlists', closePlaylist));
+        crumb.hidden = false;
+    }
+
+    function openPlaylist(id) {
+        playlistId = id;
+        albumKey = bookKey = null;
+        $('library-filter').value = '';
+        render();
+    }
+
+    async function renamePlaylist(p) {
+        const name = prompt('Rename playlist:', p.name);
+        if (!name || !name.trim() || name.trim() === p.name) return;
+        try {
+            await api.post(`/api/playlists/${encodeURIComponent(p.id)}`, { name: name.trim() });
+            await loadPlaylists();
+        } catch (e) { toast(e.message, 'bad'); }
+    }
+
+    async function deletePlaylist(p) {
+        if (!confirm(`Delete the playlist “${p.name}”? Your songs stay in your library.`)) return;
+        try {
+            await api.del(`/api/playlists/${encodeURIComponent(p.id)}`);
+            playlistId = null;
+            $('library-album-crumb').hidden = true;
+            toast(`Deleted “${p.name}”`);
+            await loadPlaylists();
+        } catch (e) { toast(e.message, 'bad'); }
+    }
+
     function sortedChapters(list) {
         const cmp = (a, b) => (a || '').localeCompare(b || '', undefined, { numeric: true });
         return [...list].sort((a, b) => a.track_number - b.track_number || cmp(a.rel_path, b.rel_path));
@@ -709,6 +930,7 @@ const Library = (() => {
 
     function openAlbum(key) {
         albumKey = key;
+        playlistId = null;
         setMode('songs');
         const [artist, album] = key.split('\u0000');
         const crumb = $('library-album-crumb');
@@ -724,13 +946,18 @@ const Library = (() => {
         mode = next;
         document.querySelectorAll('#library-mode button').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
         $('library-upload').hidden = mode !== 'books';
-        $('library-sort').hidden = mode === 'books';
+        $('library-new-playlist').hidden = mode !== 'playlists';
+        $('library-sort').hidden = mode === 'books' || mode === 'playlists';
     }
 
     function render() {
         if (!libraryLoaded) {
             content.replaceChildren(el('div', { class: 'loading' }, el('div', { class: 'spinner' }), 'Reading your music folder…'));
             return;
+        }
+        if (playlistId && !currentPlaylist()) {  // deleted elsewhere
+            playlistId = null;
+            $('library-album-crumb').hidden = true;
         }
         const tracks = filtered();
         const songs = library.filter(t => !isBook(t));
@@ -740,7 +967,9 @@ const Library = (() => {
         $('library-sub').textContent = library.length
             ? [`${plural(songs.length, 'song')} · ${fmtTime(total)} · ${onIpod} sent to iPod`, books ? plural(books, 'audiobook') : null].filter(Boolean).join(' · ')
             : 'Everything you download shows up here.';
-        if (mode === 'albums' && albumKey === null) renderAlbums(tracks);
+        if (mode === 'playlists' && playlistId === null) renderPlaylists();
+        else if (mode === 'playlists') { playlistCrumb(); renderSongs(tracks); }
+        else if (mode === 'albums' && albumKey === null) renderAlbums(tracks);
         else if (mode === 'books' && bookKey === null) renderBooks(tracks);
         else renderSongs(tracks);
         updateSelectionBar();
@@ -749,6 +978,7 @@ const Library = (() => {
     document.querySelectorAll('#library-mode button').forEach(b => b.addEventListener('click', () => {
         albumKey = null;
         bookKey = null;
+        playlistId = null;
         $('library-album-crumb').hidden = true;
         setMode(b.dataset.mode);
         render();
@@ -761,12 +991,15 @@ const Library = (() => {
     $('sel-play').addEventListener('click', () => Player.playTracks(visible.filter(t => selected.has(t.id)), 0));
     $('sel-ipod').addEventListener('click', () => { sendToIpod([...selected]); selected.clear(); render(); });
     $('sel-export').addEventListener('click', () => exportForIpod([...selected]));
+    $('sel-playlist').addEventListener('click', () => PlaylistPicker.open([...selected]));
+    $('library-new-playlist').addEventListener('click', newPlaylist);
     $('sel-clear').addEventListener('click', () => { selected.clear(); render(); });
     $('library-upload').addEventListener('click', () => $('library-upload-input').click());
     $('library-upload-input').addEventListener('change', event => { upload([...event.target.files]); event.target.value = ''; });
 
     libraryListeners.push(() => { if (currentView === 'library') render(); });
-    onShow.library = () => { render(); loadLibrary(); };
+    playlistListeners.push(() => { if (currentView === 'library') render(); });
+    onShow.library = () => { render(); loadLibrary(); loadPlaylists(); };
     return { render };
 })();
 
