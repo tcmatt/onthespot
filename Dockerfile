@@ -41,6 +41,9 @@ RUN find /app/venv \
 FROM base AS runtime
 
 COPY --from=builder /app/venv /app/venv
+COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod 755 /usr/local/bin/entrypoint.sh
 
 EXPOSE 5000
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["onthespot-web", "--host", "0.0.0.0", "--port", "5000"]
