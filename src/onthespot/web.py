@@ -431,6 +431,68 @@ def library_upload_audiobook():
     return jsonify(success=True, saved=saved, book=book)
 
 
+@app.route('/api/library/cover', methods=['POST'])
+@login_required
+def library_set_cover():
+    """Set cover art for tracks from an uploaded image or an image URL."""
+    if request.files.get('file'):
+        ids = [i for i in request.form.get('ids', '').split(',') if i]
+        image = request.files['file'].read()
+    else:
+        data = request.get_json(silent=True) or {}
+        ids, url = data.get('ids', []), str(data.get('url', '')).strip()
+        if not url.startswith(('http://', 'https://')):
+            return jsonify(error='That isn\'t an image link'), 400
+        try:
+            import requests
+            response = requests.get(url, timeout=20, stream=True, headers={'User-Agent': 'OnTheSpot'})
+            response.raise_for_status()
+            image = response.raw.read(10 * 1024 * 1024 + 1, decode_content=True)
+        except Exception as e:
+            return jsonify(error=f"Couldn't download that image: {e}"), 400
+        if len(image) > 10 * 1024 * 1024:
+            return jsonify(error='That image is over 10 MB'), 400
+    if not ids or not image:
+        return jsonify(error='Choose an image and at least one track'), 400
+    try:
+        count, failed = library.set_cover(ids, image)
+    except (ValueError, KeyError) as e:
+        return jsonify(error=str(e).strip("'")), 400
+    return jsonify(success=True, updated=count - len(failed), failed=failed)
+
+
+@app.route('/api/library/cover_search')
+@login_required
+def library_cover_search():
+    """Find cover art in Apple's public iTunes catalogue (audiobooks first, then books)."""
+    import requests
+    query = request.args.get('q', '').strip()
+    if not query:
+        return jsonify([])
+    results, seen = [], set()
+    for media in ('audiobook', 'ebook'):
+        try:
+            data = requests.get('https://itunes.apple.com/search', timeout=15,
+                                params={'term': query, 'media': media, 'limit': 12}).json()
+        except Exception as e:
+            logger.info(f"Cover search failed: {e}")
+            continue
+        for item in data.get('results', []):
+            art = item.get('artworkUrl100') or item.get('artworkUrl60')
+            if not art:
+                continue
+            art = art.replace('100x100bb', '1000x1000bb').replace('60x60bb', '1000x1000bb')
+            if art in seen:
+                continue
+            seen.add(art)
+            results.append({'title': item.get('collectionName') or item.get('trackName') or '',
+                            'author': item.get('artistName') or '', 'art': art,
+                            'thumb': art.replace('1000x1000bb', '300x300bb')})
+        if len(results) >= 8:
+            break
+    return jsonify(results[:16])
+
+
 @app.route('/api/library/delete/<track_id>', methods=['DELETE'])
 @login_required
 def library_delete(track_id):

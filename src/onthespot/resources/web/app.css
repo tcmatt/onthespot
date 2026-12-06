@@ -357,6 +357,25 @@ input[type=range] { accent-color: var(--accent); cursor: pointer; }
 .volume { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
 .volume input { width: 110px; }
 
+/* ---------- cover dialog ---------- */
+.dialog {
+    width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 64px); padding: 22px;
+    background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius);
+    box-shadow: 0 30px 80px rgba(0, 0, 0, .6);
+}
+.dialog::backdrop { background: rgba(0, 0, 0, .6); }
+.dialog-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
+.cover-search { max-width: none; margin-bottom: 14px; padding-right: 6px; }
+.cover-results { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 12px; min-height: 90px; max-height: 46vh; overflow-y: auto; }
+.cover-option { border: 2px solid transparent; border-radius: var(--radius-sm); background: var(--surface-2); padding: 6px; cursor: pointer; text-align: left; color: var(--text); font: inherit; }
+.cover-option:hover, .cover-option:focus-visible { border-color: var(--accent); }
+.cover-option img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 4px; display: block; background: var(--surface-3); }
+.cover-option span { display: block; font-size: 12px; margin-top: 6px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dialog-foot { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.cover-url { display: flex; gap: 8px; flex: 1; min-width: 240px; }
+.cover-url input { flex: 1; min-width: 0; }
+.dialog.busy .cover-results, .dialog.busy .dialog-foot { opacity: .5; pointer-events: none; }
+
 /* ---------- toasts ---------- */
 .toasts { position: fixed; right: 20px; bottom: calc(var(--player-h) + 16px); display: flex; flex-direction: column; gap: 8px; z-index: 50; }
 .toast {

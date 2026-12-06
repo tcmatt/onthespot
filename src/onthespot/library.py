@@ -154,6 +154,10 @@ def _embedded_cover(audio):
 
 def _folder_cover(path):
     folder = os.path.dirname(path)
+    stem = os.path.splitext(path)[0]
+    for candidate in (stem + '.jpg', stem + '.png'):  # cover for a single-file book
+        if os.path.isfile(candidate):
+            return candidate
     for name in COVER_NAMES:
         candidate = os.path.join(folder, name)
         if os.path.isfile(candidate):
@@ -240,6 +244,91 @@ def get_cover(tid):
     if folder:
         return folder, None
     return None
+
+
+def _prepare_cover(image_bytes):
+    """Validate an image and return it as a JPEG no bigger than 1000px, as iPods prefer."""
+    from io import BytesIO
+    from PIL import Image
+    try:
+        image = Image.open(BytesIO(image_bytes))
+        image.load()
+    except Exception:
+        raise ValueError("That file isn't an image OnTheSpot can read")
+    if image.mode != 'RGB':
+        background = Image.new('RGB', image.size, (255, 255, 255))
+        background.paste(image, mask=image.convert('RGBA').split()[-1] if 'A' in image.getbands() else None)
+        image = background
+    image.thumbnail((1000, 1000))
+    out = BytesIO()
+    image.save(out, 'JPEG', quality=90)
+    return out.getvalue()
+
+
+def _embed_cover(path, jpeg):
+    """Write cover art into an audio file's own tags, which is what Music and the iPod read."""
+    import base64
+    from mutagen.flac import Picture
+    from mutagen.id3 import APIC, ID3, ID3NoHeaderError
+    from mutagen.mp4 import MP4, MP4Cover
+    ext = os.path.splitext(path)[1].lower()
+    if ext == '.mp3':
+        try:
+            tags = ID3(path)
+        except ID3NoHeaderError:
+            tags = ID3()
+        tags.delall('APIC')
+        tags.add(APIC(encoding=3, mime='image/jpeg', type=3, desc='Cover', data=jpeg))
+        tags.save(path)
+    elif ext in ('.m4a', '.m4b', '.mp4', '.aac'):
+        audio = MP4(path)
+        audio['covr'] = [MP4Cover(jpeg, imageformat=MP4Cover.FORMAT_JPEG)]
+        audio.save()
+    else:
+        audio = MutagenFile(path)
+        if audio is None:
+            return False
+        picture = Picture()
+        picture.type, picture.mime, picture.desc, picture.data = 3, 'image/jpeg', 'Cover', jpeg
+        if hasattr(audio, 'clear_pictures'):  # FLAC
+            audio.clear_pictures()
+            audio.add_picture(picture)
+        elif audio.tags is not None or hasattr(audio, 'add_tags'):  # Ogg Vorbis / Opus
+            if audio.tags is None:
+                audio.add_tags()
+            audio['metadata_block_picture'] = [base64.b64encode(picture.write()).decode('ascii')]
+        else:
+            return False
+        audio.save()
+    return True
+
+
+def set_cover(track_ids, image_bytes):
+    """Give tracks (usually one book's chapters) new cover art: embedded in each file, plus a
+    cover.jpg in the book's folder (or <file>.jpg next to a single-file book)."""
+    jpeg = _prepare_cover(image_bytes)
+    tracks = [t for t in (get_track(i) for i in track_ids) if t]
+    if not tracks:
+        raise KeyError('No matching files')
+    folders = {os.path.dirname(t['path']) for t in tracks}
+    shared_root = {os.path.realpath(f) for f in folders} & {audiobook_root(), library_root()}
+    if len(folders) == 1 and not shared_root:
+        with open(os.path.join(folders.pop(), 'cover.jpg'), 'wb') as f:
+            f.write(jpeg)
+    else:
+        for t in tracks:
+            with open(os.path.splitext(t['path'])[0] + '.jpg', 'wb') as f:
+                f.write(jpeg)
+    failed = []
+    for t in tracks:
+        try:
+            if not _embed_cover(t['path'], jpeg):
+                failed.append(os.path.basename(t['path']))
+        except Exception as e:
+            logger.error(f"Could not embed cover in {t['path']}: {e}")
+            failed.append(os.path.basename(t['path']))
+    scan(force=True)
+    return len(tracks), failed
 
 
 def public_track(track):

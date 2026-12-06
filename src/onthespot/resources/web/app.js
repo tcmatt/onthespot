@@ -232,7 +232,81 @@ async function findTrack(id) {
     return libraryById.get(id);
 }
 
-const coverUrl = id => `/api/library/cover/${encodeURIComponent(id)}`;
+// The file's timestamp busts the browser cache when its cover changes.
+const coverUrl = id => `/api/library/cover/${encodeURIComponent(id)}?v=${Math.round(libraryById.get(id)?.added || 0)}`;
+
+// ---------------------------------------------------------------- cover art picker
+const Covers = (() => {
+    const dialog = $('cover-dialog');
+    let ids = [];
+
+    async function apply(body, isForm) {
+        dialog.classList.add('busy');
+        try {
+            const response = await fetch('/api/library/cover', isForm
+                ? { method: 'POST', body }
+                : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.error || response.statusText);
+            dialog.close();
+            toast(data.failed && data.failed.length
+                ? `Cover saved, but ${plural(data.failed.length, 'file')} couldn't hold it: ${data.failed.slice(0, 3).join(', ')}`
+                : 'Cover saved. Send it to the iPod again to update the art there.', data.failed && data.failed.length ? 'bad' : 'ok');
+            await loadLibrary(true);
+        } catch (e) {
+            toast(`Couldn't set the cover: ${e.message}`, 'bad');
+        } finally {
+            dialog.classList.remove('busy');
+        }
+    }
+
+    async function search(query) {
+        const box = $('cover-results');
+        if (!query.trim()) return;
+        box.replaceChildren(el('div', { class: 'loading' }, el('div', { class: 'spinner' }), 'Searching…'));
+        try {
+            const results = await api.get(`/api/library/cover_search?q=${encodeURIComponent(query)}`);
+            if (!results.length) {
+                box.replaceChildren(el('div', { class: 'loading' }, 'No covers found. Try fewer words, or upload an image.'));
+                return;
+            }
+            box.replaceChildren(...results.map(r => el('button', {
+                type: 'button', class: 'cover-option', title: `${r.title} — ${r.author}`,
+                onclick: () => apply({ ids, url: r.art }),
+            }, img(r.thumb, ''), el('span', {}, r.title), el('span', {}, r.author))));
+        } catch (e) {
+            box.replaceChildren(el('div', { class: 'loading' }, `Search failed: ${e.message}`));
+        }
+    }
+
+    function open(trackIds, title, query) {
+        ids = trackIds;
+        $('cover-dialog-sub').textContent = `${title} · ${plural(ids.length, 'file')}`;
+        $('cover-search').value = query;
+        $('cover-url').value = '';
+        $('cover-results').replaceChildren();
+        dialog.showModal();
+        search(query);
+    }
+
+    $('cover-search-form').addEventListener('submit', e => { e.preventDefault(); search($('cover-search').value); });
+    $('cover-url-form').addEventListener('submit', e => {
+        e.preventDefault();
+        const url = $('cover-url').value.trim();
+        if (url) apply({ ids, url });
+    });
+    $('cover-upload').addEventListener('click', () => $('cover-upload-input').click());
+    $('cover-upload-input').addEventListener('change', e => {
+        const file = e.target.files[0];
+        e.target.value = '';
+        if (!file) return;
+        const form = new FormData();
+        form.append('ids', ids.join(','));
+        form.append('file', file);
+        apply(form, true);
+    });
+    return { open };
+})();
 
 // ---------------------------------------------------------------- iPod sending (shared)
 let ipodStatus = null;
@@ -606,6 +680,7 @@ const Library = (() => {
         crumb.replaceChildren(`${book || 'Untitled book'}${author ? ` — ${author}` : ''}`,
             el('button', { type: 'button', class: 'btn small', onclick: () => playBook(chapters) }, ic('play'), 'Listen'),
             el('button', { type: 'button', class: 'btn small primary', onclick: () => sendToIpod(chapters.map(t => t.id)) }, ic('ipod'), 'Send book to iPod'),
+            el('button', { type: 'button', class: 'btn small', onclick: () => Covers.open(chapters.map(t => t.id), book || 'Untitled book', [book, author].filter(Boolean).join(' ')) }, ic('file'), 'Cover'),
             iconButton('stop', 'Back to all audiobooks', () => { bookKey = null; crumb.hidden = true; render(); }));
         crumb.hidden = false;
         render();
@@ -637,7 +712,9 @@ const Library = (() => {
         setMode('songs');
         const [artist, album] = key.split('\u0000');
         const crumb = $('library-album-crumb');
+        const albumTracks = () => library.filter(t => !isBook(t) && albumOf(t) === key).map(t => t.id);
         crumb.replaceChildren(`${album || 'Unknown album'} — ${artist || 'Unknown artist'}`,
+            el('button', { type: 'button', class: 'btn small', onclick: () => Covers.open(albumTracks(), album || 'Unknown album', [album, artist].filter(Boolean).join(' ')) }, ic('file'), 'Cover'),
             iconButton('stop', 'Show all songs', () => { albumKey = null; crumb.hidden = true; render(); }));
         crumb.hidden = false;
         render();

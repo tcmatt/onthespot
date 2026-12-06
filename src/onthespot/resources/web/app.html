@@ -268,6 +268,29 @@
         </div>
     </footer>
 </div>
+<dialog class="dialog" id="cover-dialog" aria-labelledby="cover-dialog-title">
+    <form method="dialog" class="dialog-head">
+        <div>
+            <h2 id="cover-dialog-title">Choose a cover</h2>
+            <p class="sub" id="cover-dialog-sub"></p>
+        </div>
+        <button class="icon-btn" value="cancel" title="Close" aria-label="Close"><span class="i" data-icon="stop"></span></button>
+    </form>
+    <form class="filter-box cover-search" id="cover-search-form">
+        <span class="i" data-icon="search"></span>
+        <input type="search" id="cover-search" placeholder="Search by title and author" autocomplete="off">
+        <button type="submit" class="btn small">Search</button>
+    </form>
+    <div class="cover-results" id="cover-results"></div>
+    <div class="dialog-foot">
+        <button type="button" class="btn" id="cover-upload"><span class="i" data-icon="file"></span>Upload image</button>
+        <input type="file" id="cover-upload-input" accept="image/*" hidden>
+        <form class="cover-url" id="cover-url-form">
+            <input type="text" id="cover-url" placeholder="…or paste an image link">
+            <button type="submit" class="btn">Use link</button>
+        </form>
+    </div>
+</dialog>
 <div class="toasts" id="toasts" aria-live="polite"></div>
 <audio id="audio" preload="metadata"></audio>
 </body>
