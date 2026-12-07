@@ -90,13 +90,15 @@ def status():
         running = ipod_agent.music_app_running()
         base.update(music_app_available=True, music_app_running=running,
                     music_app_devices=ipod_agent.music_app_devices() if running else [],
-                    mounted_ipods=detect_ipods(), agent=None)
+                    mounted_ipods=detect_ipods(), usb_ipods=ipod_agent.usb_ipods(), finder_sync=True, agent=None)
     else:
         connected = agent_connected()
         base.update(music_app_available=False,
                     music_app_running=connected and _agent.get('music_app_running', False),
                     music_app_devices=_agent.get('music_app_devices', []) if connected else [],
                     mounted_ipods=_agent.get('mounted_ipods', []) if connected else [],
+                    usb_ipods=_agent.get('usb_ipods', []) if connected else [],
+                    finder_sync=connected and _agent.get('finder_sync', False),
                     agent={'connected': connected, 'hostname': _agent.get('hostname'),
                            'last_seen': _agent['last_seen'] or None})
     return base
@@ -338,7 +340,8 @@ def agent_heartbeat(data):
     _agent.update(last_seen=time.time(), hostname=str(data.get('hostname', ''))[:80],
                   version=data.get('version'), music_app_running=bool(data.get('music_app_running')),
                   music_app_devices=list(data.get('music_app_devices') or [])[:5],
-                  mounted_ipods=list(data.get('mounted_ipods') or [])[:5])
+                  mounted_ipods=list(data.get('mounted_ipods') or [])[:5],
+                  usb_ipods=list(data.get('usb_ipods') or [])[:5], finder_sync=bool(data.get('finder_sync')))
 
 
 def agent_next():

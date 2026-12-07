@@ -1202,6 +1202,16 @@ const Ipod = (() => {
         }
         if (rockbox) return { connected: true, ready: true, device: rockbox, title: rockbox.name, text: `Rockbox · plugged into ${where}` };
         if (musicDevice) return { connected: true, ready: true, device: mounted, title: musicDevice.name, text: `Plugged into ${where} · ready` };
+        if (s.finder_sync) {
+            // Current macOS: iPods appear only in Finder, which syncs Music's OnTheSpot folder onto them.
+            const usb = (s.usb_ipods || [])[0];
+            if (usb || mounted) {
+                return { connected: true, ready: true, device: mounted, title: mounted ? mounted.name : 'iPod',
+                    text: `Plugged into ${where} · updates through Finder`, finderHelp: true };
+            }
+            return { connected: false, title: 'No iPod plugged in', finderHelp: true,
+                text: `Songs you send go into the “OnTheSpot” folder in Music on ${where}. Finder copies them onto the iPod next time you plug it in.` };
+        }
         if (mounted && s.music_app_running) {
             return { connected: true, device: mounted, title: mounted.name, text: `Plugged into ${where}`,
                 notice: 'Music can\'t see this iPod as a device yet. In Finder, select the iPod and turn on “Manually manage music, movies and TV shows”, then click Apply.' };
@@ -1235,6 +1245,15 @@ const Ipod = (() => {
                     'Songs you send before then wait here.')));
         }
         if (state.notice) info.append(el('div', { class: 'notice' }, state.notice));
+        if (state.finderHelp) {
+            info.append(el('details', { class: 'notice' }, el('summary', {}, 'Set up Finder sync (once)'),
+                el('ol', {},
+                    el('li', {}, 'Plug in the iPod and select it in the Finder sidebar.'),
+                    el('li', {}, 'On the General tab, turn off “Manually manage music, movies and TV shows”.'),
+                    el('li', {}, 'On the Music tab, turn on “Sync music onto your iPod”, choose “Selected artists, albums, genres and playlists”, and tick the “OnTheSpot” folder under Playlists. (It appears once you\'ve sent a song.)'),
+                    el('li', {}, 'Click Apply. From then on the iPod updates whenever you plug it in, or when you click Sync.')),
+                el('p', {}, el('strong', {}, 'Heads up: '), 'the first sync replaces the music on the iPod with what\'s in the synced playlists. Anything that\'s only on the iPod is removed.')));
+        }
         if (!s.ffmpeg_available) info.append(el('div', { class: 'notice' }, 'ffmpeg wasn\'t found, so FLAC, OGG and Opus files can\'t be converted for the iPod.'));
         card.replaceChildren(el('div', { class: `ipod-graphic ${state.connected ? '' : 'off'}` }, el('div', { class: 'screen' }), el('div', { class: 'wheel' })), info);
         renderSteps();
@@ -1250,7 +1269,7 @@ const Ipod = (() => {
             ['Send to iPod. ', agentMode
                 ? 'The helper on your Mac picks them up within a few seconds. FLAC, OGG and Opus are converted to AAC first.'
                 : `FLAC, OGG and Opus are converted to AAC first.`],
-            ['On the iPod. ', `With Apple's iPod software, songs are copied on through Music in the background and also land in a “${playlist}” playlist. With Rockbox, files are copied straight to the iPod's Music folder.`],
+            ['On the iPod. ', `Songs land in a “${playlist}” playlist (and your own playlists) inside an “OnTheSpot” folder in Music on your Mac, and Finder copies them onto the iPod when it syncs. With Rockbox, files are copied straight to the iPod's Music folder.`],
         ];
         $('ipod-steps').replaceChildren(...steps.map(([b, t]) => el('li', {}, el('strong', {}, b), t)));
         $('ipod-steps').append(el('li', { style: 'list-style:none;margin-left:-20px' }, el('small', {},

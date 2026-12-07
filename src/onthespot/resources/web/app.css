@@ -376,6 +376,10 @@ input[type=range] { accent-color: var(--accent); cursor: pointer; }
 .cover-url input { flex: 1; min-width: 0; }
 .dialog.busy .cover-results, .dialog.busy .dialog-foot { opacity: .5; pointer-events: none; }
 
+details.notice summary { cursor: pointer; font-weight: 600; }
+details.notice ol { margin: 10px 0 8px; padding-left: 20px; display: grid; gap: 4px; }
+details.notice p { margin: 0; }
+
 /* ---------- playlists ---------- */
 .dialog.narrow { width: min(440px, calc(100vw - 32px)); }
 .playlist-choices { display: flex; flex-direction: column; gap: 4px; max-height: 46vh; overflow-y: auto; }

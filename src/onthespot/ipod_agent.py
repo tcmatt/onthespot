@@ -23,6 +23,7 @@ import os
 import platform
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -31,11 +32,39 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-AGENT_VERSION = 2
+AGENT_VERSION = 4
+
+
+# macOS waits 5 seconds for an IPv6 answer when it looks up a .local name (like alfred.local),
+# which made every request to the server that slow. Ask for IPv4 first and remember the answer.
+_getaddrinfo = socket.getaddrinfo
+_resolved = {}
+
+
+def _cached_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    key = (host, port, family, type, proto, flags)
+    hit = _resolved.get(key)
+    if hit and time.time() - hit[0] < 300:
+        return hit[1]
+    result = None
+    if family == 0 and isinstance(host, str) and host.lower().rstrip('.').endswith('.local'):
+        try:
+            result = _getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
+        except socket.gaierror:
+            pass
+    if result is None:
+        result = _getaddrinfo(host, port, family, type, proto, flags)
+    _resolved[key] = (time.time(), result)
+    return result
+
+
+socket.getaddrinfo = _cached_getaddrinfo
 NON_DEVICE_KINDS = ('library', 'radio', 'cd', 'store', 'apple music', 'shared')
 LABEL = 'com.onthespot.ipod-agent'
 SUPPORT_DIR = os.path.expanduser('~/Library/Application Support/OnTheSpot')
 LOG_PATH = os.path.expanduser('~/Library/Logs/onthespot-ipod-agent.log')
+# OnTheSpot's playlists live in this folder in Music, so Finder can sync them all with one tick.
+MUSIC_FOLDER = 'OnTheSpot'
 
 
 def log(message):
@@ -72,11 +101,28 @@ on run argv
     set theFile to POSIX file (item 1 of argv)
     set playlistName to item 2 of argv
     set isAudiobook to (item 3 of argv) is "1"
+    set folderName to item 4 of argv
     tell application "Music"
-        if not (exists user playlist playlistName) then
-            make new user playlist with properties {name:playlistName}
+        set matches to (every user playlist whose name is playlistName and special kind is none and smart is false)
+        if (count of matches) > 0 then
+            set thePlaylist to item 1 of matches
+        else if folderName is "" then
+            set thePlaylist to make new user playlist with properties {name:playlistName}
+        else
+            set folders to (every folder playlist whose name is folderName)
+            if (count of folders) is 0 then
+                set theFolder to make new folder playlist with properties {name:folderName}
+            else
+                set theFolder to item 1 of folders
+            end if
+            set thePlaylist to make new user playlist at theFolder with properties {name:playlistName}
         end if
-        set newTrack to add theFile to user playlist playlistName
+        set newTrack to add theFile
+        set newID to persistent ID of newTrack
+        -- Sending a song again mustn't list it twice in the playlist.
+        if (count of (every track of thePlaylist whose persistent ID is newID)) is 0 then
+            duplicate newTrack to thePlaylist
+        end if
         if isAudiobook then
             -- Music can't mark tracks as audiobooks any more; this gets the iPod to resume
             -- where you left off and keeps chapters out of shuffle.
@@ -145,10 +191,18 @@ def music_app_devices():
 
 
 def add_with_music_app(path, playlist, copy_to_device=True, audiobook=False, device_playlist=''):
-    """Add a file to a Music playlist and copy it onto the first iPod Music shows (into
-    device_playlist there too, if given). Returns a message."""
-    persistent_id = osascript(ADD_TO_MUSIC, path, playlist, '1' if audiobook else '0')
-    message = f'Added to the "{playlist}" playlist in Music'
+    """Add a file to a playlist in Music's OnTheSpot folder. On macOS 10.14 and earlier, where Music
+    (iTunes) still lists iPods, also copy it straight on (into device_playlist there too). On later
+    macOS Finder syncs the folder's playlists to the iPod. Returns a message."""
+    if sys.platform == 'darwin' and not music_app_running():
+        subprocess.run(['open', '-gja', 'Music'], capture_output=True)  # open it hidden, in the background
+        for _ in range(30):
+            time.sleep(1)
+            if music_app_running():
+                break
+        time.sleep(3)  # let it finish loading the library
+    persistent_id = osascript(ADD_TO_MUSIC, path, playlist, '1' if audiobook else '0', MUSIC_FOLDER, timeout=120)
+    message = f'Added to “{playlist}” in Music. Finder copies it to the iPod when it syncs'
     if copy_to_device:
         devices = music_app_devices()
         if devices:
@@ -164,6 +218,23 @@ def add_with_music_app(path, playlist, copy_to_device=True, audiobook=False, dev
 
 
 # ---------------------------------------------------------------- mounted iPods
+
+def usb_ipods():
+    """iPods plugged in over USB, whether or not they show up as a disk (on current macOS an
+    iPod only appears in Finder, and as a disk only with "Enable disk use" on)."""
+    if sys.platform != 'darwin':
+        return []
+    try:
+        import plistlib
+        output = subprocess.run(['ioreg', '-a', '-r', '-c', 'IOUSBHostDevice', '-d', '1'],
+                                capture_output=True, timeout=10).stdout
+        devices = plistlib.loads(output) if output else []
+    except Exception as e:
+        log(f'Could not list USB devices: {e}')
+        return []
+    return [{'name': str(d.get('USB Product Name')), 'serial': str(d.get('USB Serial Number') or '')}
+            for d in devices if d.get('idVendor') == 0x05ac and 'iPod' in str(d.get('USB Product Name', ''))]
+
 
 def mounted_ipods(extra_paths=()):
     found = []
@@ -310,7 +381,6 @@ def run(args):
         log(f'Cannot reach OnTheSpot yet: {e}')
     connected = None
     last_heartbeat = 0
-    last_music_launch = 0
     was_ready = None
     while True:
         try:
@@ -320,27 +390,27 @@ def run(args):
                 server.json('/api/ipod/agent/heartbeat', {
                     'hostname': platform.node().split('.')[0], 'version': AGENT_VERSION,
                     'music_app_running': running, 'music_app_devices': music, 'mounted_ipods': mounted,
+                    'usb_ipods': usb_ipods(), 'finder_sync': sys.platform == 'darwin',
                 })
                 last_heartbeat = time.time()
             if connected is not True:
                 log('Connected to OnTheSpot')
                 connected = True
-            # Only take songs when they can actually reach an iPod (unless told otherwise).
-            ready = bool(music) or any(m['rockbox'] for m in mounted) or args.playlist_only
+            # On a Mac songs go into Music, and Finder syncs them whenever the iPod is plugged in,
+            # so there's no need to wait for the iPod. Elsewhere only a Rockbox iPod can take them.
+            ready = sys.platform == 'darwin' or any(m['rockbox'] for m in mounted) or args.playlist_only
             if ready != was_ready:
-                log('iPod ready' if ready else 'Waiting for an iPod')
+                log('Ready to take songs' if ready else 'Waiting for a Rockbox iPod')
                 was_ready = ready
             if not ready:
-                apple_ipod = any(not m['rockbox'] for m in mounted)
-                if apple_ipod and not running and sys.platform == 'darwin' and time.time() - last_music_launch > 120:
-                    # The iPod only shows up as a device while Music is open: start it in the background.
-                    log('iPod plugged in, opening Music in the background')
-                    subprocess.run(['open', '-gja', 'Music'], capture_output=True)
-                    last_music_launch = time.time()
+                if args.once:
+                    return
                 time.sleep(args.interval)
                 continue
             job = server.json('/api/ipod/agent/next', {})
             if not job:
+                if args.once:
+                    return
                 time.sleep(args.interval)
                 continue
             log(f"Sending “{job.get('title')}” by {job.get('artist') or 'unknown artist'}")
