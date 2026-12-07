@@ -32,7 +32,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-AGENT_VERSION = 4
+AGENT_VERSION = 5
 
 
 # macOS waits 5 seconds for an IPv6 answer when it looks up a .local name (like alfred.local),
@@ -117,8 +117,20 @@ on run argv
             end if
             set thePlaylist to make new user playlist at theFolder with properties {name:playlistName}
         end if
-        set newTrack to add theFile
-        set newID to persistent ID of newTrack
+        -- A big file can take Music a while to import, and until then `add` may give nothing
+        -- back. Adding the same file again just returns the track, so keep asking.
+        set newTrack to missing value
+        repeat with attempt from 1 to 30
+            try
+                set newTrack to (add theFile)
+                set newID to persistent ID of newTrack
+                exit repeat
+            on error
+                set newTrack to missing value
+                delay 2
+            end try
+        end repeat
+        if newTrack is missing value then error "Music didn't finish importing the file. Try sending it again."
         -- Sending a song again mustn't list it twice in the playlist.
         if (count of (every track of thePlaylist whose persistent ID is newID)) is 0 then
             duplicate newTrack to thePlaylist
@@ -126,11 +138,22 @@ on run argv
         if isAudiobook then
             -- Music can't mark tracks as audiobooks any more; this gets the iPod to resume
             -- where you left off and keeps chapters out of shuffle.
-            set bookmarkable of newTrack to true
-            set shufflable of newTrack to false
-            set genre of newTrack to "Audiobook"
+            -- Music refuses changes (File permission error) while it is still reading a big file.
+            set marked to false
+            repeat with attempt from 1 to 30
+                try
+                    set bookmarkable of newTrack to true
+                    set shufflable of newTrack to false
+                    set genre of newTrack to "Audiobook"
+                    set marked to true
+                    exit repeat
+                on error
+                    delay 2
+                end try
+            end repeat
+            if not marked then return newID & tab & "unmarked"
         end if
-        return persistent ID of newTrack
+        return newID
     end tell
 end run
 '''
@@ -201,8 +224,11 @@ def add_with_music_app(path, playlist, copy_to_device=True, audiobook=False, dev
             if music_app_running():
                 break
         time.sleep(3)  # let it finish loading the library
-    persistent_id = osascript(ADD_TO_MUSIC, path, playlist, '1' if audiobook else '0', MUSIC_FOLDER, timeout=120)
+    persistent_id, _, flag = osascript(ADD_TO_MUSIC, path, playlist, '1' if audiobook else '0', MUSIC_FOLDER,
+                                       timeout=300).strip().partition('\t')
     message = f'Added to “{playlist}” in Music. Finder copies it to the iPod when it syncs'
+    if flag == 'unmarked':
+        message += ". Music wouldn't let it be marked as an audiobook, so the iPod won't remember your place"
     if copy_to_device:
         devices = music_app_devices()
         if devices:

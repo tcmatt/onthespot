@@ -144,7 +144,11 @@ def prepare_file(track):
     else:
         codec = ['-c:a', 'aac', '-b:a', '96k' if track.get('kind') == 'audiobook' else '256k']
     # Ogg containers keep their tags on the audio stream rather than the file.
-    metadata = ['-map_metadata', '0:s:a:0' if fmt in ('ogg', 'oga', 'opus') else '0']
+    metadata = ['-map_metadata', '0:s:a:0' if fmt in ('ogg', 'oga', 'opus') else '0',
+                # An M4B is tagged as an audiobook, and Music on current macOS won't take one of
+                # those (it leaves audiobooks to Books). Tag it as normal audio; the Mac helper
+                # makes the iPod treat it as an audiobook (remember position, skip in shuffle).
+                '-metadata', 'media_type=1']
     temp_output = f"{output}.{uuid.uuid4().hex[:6]}.part.m4a"
     command = [ffmpeg, '-y', '-loglevel', 'error', '-i', track['path'],
                '-map', '0:a:0', '-map', '0:v?', '-c:v', 'copy', '-disposition:v', 'attached_pic',
