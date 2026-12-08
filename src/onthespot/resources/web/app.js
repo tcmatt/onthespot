@@ -315,22 +315,65 @@ let ipodStatus = null;
 let ipodJobs = [];
 const seenJobs = new Set();
 let jobsPrimed = false;
+let ipodOwners = [];       // the iPods set up on the iPod page, one per person
+const ipodOwnerListeners = [];
+function setIpodOwners(list) {
+    ipodOwners = list || [];
+    ipodOwnerListeners.forEach(fn => fn());
+}
+async function loadIpodOwners() {
+    try { setIpodOwners(await api.get('/api/ipods')); } catch (e) { /* keep what we have */ }
+}
+const ownerName = id => (ipodOwners.find(o => o.id === id) || {}).name;
+const pluggedInOwners = () => new Set(((ipodStatus && ipodStatus.usb_ipods) || []).map(u => u.owner && u.owner.id).filter(Boolean));
+
+// Asks whose iPod songs are for. Resolves to an iPod id, null when no iPods are set up
+// (songs go to the shared playlists), or undefined if the dialog was closed.
+const IpodChooser = (() => {
+    const dialog = $('ipod-choose-dialog');
+    let resolve = null;
+    function finish(value) {
+        const r = resolve;
+        resolve = null;
+        if (dialog.open) dialog.close();
+        if (r) r(value);
+    }
+    dialog.addEventListener('close', () => finish(undefined));
+    async function choose(what) {
+        if (!ipodStatus) await loadIpodOwners();  // page just opened: make sure we know the iPods
+        if (!ipodOwners.length) return null;
+        if (ipodOwners.length === 1) return ipodOwners[0].id;
+        const plugged = pluggedInOwners();
+        const owners = [...ipodOwners].sort((a, b) => plugged.has(b.id) - plugged.has(a.id));
+        $('ipod-choose-sub').textContent = what;
+        $('ipod-choices').replaceChildren(...owners.map(o => el('button', { type: 'button', class: 'playlist-choice', onclick: () => finish(o.id) },
+            el('div', { class: 'choice-icon' }, ic('ipod')),
+            el('div', { class: 't-main' }, el('div', { class: 't-title' }, `${o.name}'s iPod`),
+                el('div', { class: 't-sub' }, [o.music_playlist, plugged.has(o.id) ? 'plugged in' : null].filter(Boolean).join(' · '))))));
+        return new Promise(r => { resolve = r; dialog.showModal(); });
+    }
+    return { choose };
+})();
+
 async function sendToIpod(ids) {
     ids = [...new Set(ids)].filter(Boolean);
     if (!ids.length) return;
+    const ipod = await IpodChooser.choose(plural(ids.length, 'song'));
+    if (ipod === undefined) return;
     try {
-        reportSent((await api.post('/api/ipod/send', { ids })).jobs.length);
+        reportSent((await api.post('/api/ipod/send', { ids, ipod })).jobs.length, null, ipod);
     } catch (e) {
         toast(`Couldn't send to iPod: ${e.message}`, 'bad');
     }
 }
 
-function reportSent(n, playlistName) {
-    if (!n) { toast('Already on its way to the iPod'); return; }
+function reportSent(n, playlistName, ipod) {
+    const whose = ipod && ownerName(ipod) ? `${ownerName(ipod)}'s iPod` : 'the iPod';
+    if (!n) { toast(`Already on its way to ${whose}`); return; }
     const what = playlistName ? `“${playlistName}” (${plural(n, 'song')})` : n === 1 ? 'Song' : `${n} songs`;
     const waiting = ipodStatus && ipodStatus.mode === 'agent' && !(ipodStatus.agent && ipodStatus.agent.connected);
-    toast(waiting ? `${what} queued for the iPod. It'll transfer once the helper on your Mac is running.`
-                  : `${what} on the way to your iPod…`, 'ok');
+    toast(waiting ? `${what} queued for ${whose}. It'll transfer once the helper on your Mac is running.`
+                  : `${what} on the way to ${whose}…`, 'ok');
     pollIpodJobs();
 }
 
@@ -355,8 +398,10 @@ function mosaic(tracks) {
 }
 
 async function sendPlaylistToIpod(p) {
+    const ipod = await IpodChooser.choose(`“${p.name}”`);
+    if (ipod === undefined) return;
     try {
-        reportSent((await api.post(`/api/playlists/${encodeURIComponent(p.id)}/send`)).jobs.length, p.name);
+        reportSent((await api.post(`/api/playlists/${encodeURIComponent(p.id)}/send`, { ipod })).jobs.length, p.name, ipod);
     } catch (e) {
         toast(`Couldn't send to iPod: ${e.message}`, 'bad');
     }
@@ -1151,7 +1196,8 @@ const Downloads = (() => {
 
 async function pollIpodStatus() {
     try { ipodStatus = await api.get('/api/ipod/status'); } catch (e) { return; }
-    const connected = ipodStatus.mounted_ipods.length > 0 || ipodStatus.music_app_devices.length > 0;
+    if (JSON.stringify(ipodStatus.ipods || []) !== JSON.stringify(ipodOwners)) setIpodOwners(ipodStatus.ipods);
+    const connected = ipodStatus.mounted_ipods.length > 0 || ipodStatus.music_app_devices.length > 0 || (ipodStatus.usb_ipods || []).length > 0;
     $('nav-ipod-dot').hidden = !connected;
     if (currentView === 'ipod') Ipod.renderDevice();
 }
@@ -1206,8 +1252,10 @@ const Ipod = (() => {
             // Current macOS: iPods appear only in Finder, which syncs Music's OnTheSpot folder onto them.
             const usb = (s.usb_ipods || [])[0];
             if (usb || mounted) {
-                return { connected: true, ready: true, device: mounted, title: mounted ? mounted.name : 'iPod',
-                    text: `Plugged into ${where} · updates through Finder`, finderHelp: true };
+                const owner = usb && usb.owner;
+                return { connected: true, ready: true, device: mounted, title: owner ? `${owner.name}'s iPod` : mounted ? mounted.name : (usb.name || 'iPod'),
+                    text: `${owner ? `${usb.name || 'iPod'} · ` : ''}Plugged into ${where} · updates through Finder`,
+                    finderHelp: true, owner, unclaimed: usb && !owner && ipodOwners.length ? usb : null };
             }
             return { connected: false, title: 'No iPod plugged in', finderHelp: true,
                 text: `Songs you send go into the “OnTheSpot” folder in Music on ${where}. Finder copies them onto the iPod next time you plug it in.` };
@@ -1245,23 +1293,33 @@ const Ipod = (() => {
                     'Songs you send before then wait here.')));
         }
         if (state.notice) info.append(el('div', { class: 'notice' }, state.notice));
+        if (state.unclaimed) {
+            const usb = state.unclaimed;
+            info.append(el('div', { class: 'notice' }, 'Whose iPod is this? ',
+                ...ipodOwners.map(o => el('button', { type: 'button', class: 'btn small', onclick: () => claim(o, usb) }, o.name))));
+        }
         if (state.finderHelp) {
-            info.append(el('details', { class: 'notice' }, el('summary', {}, 'Set up Finder sync (once)'),
+            const owner = state.owner;
+            const folder = owner ? `the “${owner.name}” folder inside “OnTheSpot”` : ipodOwners.length
+                ? 'the folder of whoever owns this iPod, inside “OnTheSpot”' : 'the “OnTheSpot” folder';
+            info.append(el('details', { class: 'notice' }, el('summary', {}, 'Set up Finder sync (once for each iPod)'),
                 el('ol', {},
                     el('li', {}, 'Plug in the iPod and select it in the Finder sidebar.'),
-                    el('li', {}, 'On the General tab, turn off “Manually manage music, movies and TV shows”.'),
-                    el('li', {}, 'On the Music tab, turn on “Sync music onto your iPod”, choose “Selected artists, albums, genres and playlists”, and tick the “OnTheSpot” folder under Playlists. (It appears once you\'ve sent a song.)'),
+                    el('li', {}, 'On the General tab, turn off “Manually manage music, movies and TV shows”. For a small iPod, also tick “Convert higher bit rate songs to 128 kbps AAC”.'),
+                    el('li', {}, `On the Music tab, turn on “Sync music onto your iPod”, choose “Selected artists, albums, genres and playlists”, and under Playlists tick only ${folder}. (It appears once you've sent a song.)`),
                     el('li', {}, 'Click Apply. From then on the iPod updates whenever you plug it in, or when you click Sync.')),
                 el('p', {}, el('strong', {}, 'Heads up: '), 'the first sync replaces the music on the iPod with what\'s in the synced playlists. Anything that\'s only on the iPod is removed.')));
         }
         if (!s.ffmpeg_available) info.append(el('div', { class: 'notice' }, 'ffmpeg wasn\'t found, so FLAC, OGG and Opus files can\'t be converted for the iPod.'));
         card.replaceChildren(el('div', { class: `ipod-graphic ${state.connected ? '' : 'off'}` }, el('div', { class: 'screen' }), el('div', { class: 'wheel' })), info);
         renderSteps();
+        renderOwners();
     }
 
     function renderSteps() {
         const s = ipodStatus;
         const playlist = OTS.config.ipod_playlist_name || 'OnTheSpot';
+        const perPerson = ipodOwners.length > 0;
         const agentMode = s && s.mode === 'agent';
         const steps = [
             ['Find it. ', 'Search and download the songs you want.'],
@@ -1269,7 +1327,9 @@ const Ipod = (() => {
             ['Send to iPod. ', agentMode
                 ? 'The helper on your Mac picks them up within a few seconds. FLAC, OGG and Opus are converted to AAC first.'
                 : `FLAC, OGG and Opus are converted to AAC first.`],
-            ['On the iPod. ', `Songs land in a “${playlist}” playlist (and your own playlists) inside an “OnTheSpot” folder in Music on your Mac, and Finder copies them onto the iPod when it syncs. With Rockbox, files are copied straight to the iPod's Music folder.`],
+            ['On the iPod. ', perPerson
+                ? `Each iPod has its own folder inside “OnTheSpot” in Music on your Mac (${ipodOwners.map(o => `“${o.name}”`).join(', ')}), holding its music, audiobooks and playlists. Finder copies each folder onto its iPod when it syncs.`
+                : `Songs land in a “${playlist}” playlist (and your own playlists) inside an “OnTheSpot” folder in Music on your Mac, and Finder copies them onto the iPod when it syncs. With Rockbox, files are copied straight to the iPod's Music folder.`],
         ];
         $('ipod-steps').replaceChildren(...steps.map(([b, t]) => el('li', {}, el('strong', {}, b), t)));
         $('ipod-steps').append(el('li', { style: 'list-style:none;margin-left:-20px' }, el('small', {},
@@ -1310,7 +1370,7 @@ const Ipod = (() => {
             return el('div', { class: 'row-item' },
                 img(coverUrl(j.track_id)),
                 el('div', { class: 't-main' }, el('div', { class: 't-title' }, j.title),
-                    el('div', { class: 't-sub', title: j.message }, j.message || j.artist || '')),
+                    el('div', { class: 't-sub', title: j.message }, [j.ipod_name ? `For ${j.ipod_name}` : null, j.message || j.artist].filter(Boolean).join(' · '))),
                 el('div', { class: 'actions' },
                     el('span', { class: `pill ${kind}` }, JOB_LABEL[j.status] || j.status),
                     ['waiting', 'queued'].includes(j.status)
@@ -1318,6 +1378,79 @@ const Ipod = (() => {
                         : null));
         }));
     }
+
+    function renderOwners() {
+        const box = $('ipod-owners');
+        document.querySelectorAll('[data-shared-only]').forEach(row => { row.hidden = ipodOwners.length > 0; });
+        if (!ipodOwners.length) {
+            box.replaceChildren(el('div', { class: 'empty', style: 'padding:16px' }, el('p', {},
+                'No iPods added, so everything goes to one shared set of playlists. Add an iPod for each person to send them different music.')));
+            return;
+        }
+        const plugged = pluggedInOwners();
+        box.replaceChildren(...ipodOwners.map(o => el('div', { class: 'row-item' },
+            el('div', { class: 'choice-icon' }, ic('ipod')),
+            el('div', { class: 't-main' }, el('div', { class: 't-title' }, `${o.name}'s iPod`, plugged.has(o.id) ? el('span', { class: 'pill ok', style: 'margin-left:8px' }, 'Plugged in') : null),
+                el('div', { class: 't-sub' }, [`Music: ${o.music_playlist}`, `Audiobooks: ${o.audiobook_playlist}`, o.serial ? null : 'not linked to an iPod yet'].filter(Boolean).join(' · '))),
+            el('div', { class: 'actions' },
+                iconButton('settings', 'Edit', () => openEditor(o)),
+                iconButton('trash', 'Remove', () => remove(o))))));
+    }
+
+    let editing = null;
+    function openEditor(owner = null) {
+        editing = owner;
+        $('ipod-edit-title').textContent = owner ? `${owner.name}'s iPod` : 'Add iPod';
+        $('ipod-edit-name').value = owner ? owner.name : '';
+        $('ipod-edit-music').value = owner ? owner.music_playlist : '';
+        $('ipod-edit-audiobooks').value = owner ? owner.audiobook_playlist : '';
+        updatePlaceholders();
+        const usb = (ipodStatus && ipodStatus.usb_ipods) || [];
+        const options = [el('option', { value: '' }, 'Not linked')];
+        if (owner && owner.serial && !usb.some(u => u.serial === owner.serial)) options.push(el('option', { value: owner.serial }, 'The iPod it\'s linked to now'));
+        usb.forEach(u => options.push(el('option', { value: u.serial },
+            `${u.name || 'iPod'} plugged in now${u.owner && (!owner || u.owner.id !== owner.id) ? ` (${u.owner.name}'s)` : ''}`)));
+        $('ipod-edit-serial').replaceChildren(...options);
+        $('ipod-edit-serial').value = owner ? owner.serial || '' : (usb.find(u => !u.owner) || {}).serial || '';
+        $('ipod-edit-dialog').showModal();
+        $('ipod-edit-name').focus();
+    }
+    function updatePlaceholders() {
+        const name = $('ipod-edit-name').value.trim() || 'Albie';
+        $('ipod-edit-music').placeholder = `${name}'s Music`;
+        $('ipod-edit-audiobooks').placeholder = `${name}'s Audiobooks`;
+    }
+    $('ipod-edit-name').addEventListener('input', updatePlaceholders);
+    $('ipod-edit-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const body = { name: $('ipod-edit-name').value, music_playlist: $('ipod-edit-music').value,
+                       audiobook_playlist: $('ipod-edit-audiobooks').value, serial: $('ipod-edit-serial').value };
+        try {
+            const saved = await api.post(editing ? `/api/ipods/${encodeURIComponent(editing.id)}` : '/api/ipods', body);
+            $('ipod-edit-dialog').close();
+            toast(editing ? `Saved ${saved.name}'s iPod` : `Added ${saved.name}'s iPod. Songs for it go in the “${saved.name}” folder in Music.`, 'ok');
+            await loadIpodOwners();
+            pollIpodStatus();
+        } catch (err) { toast(err.message, 'bad'); }
+    });
+    async function remove(owner) {
+        if (!confirm(`Remove ${owner.name}'s iPod? Its folder and playlists in Music stay as they are.`)) return;
+        try {
+            await api.del(`/api/ipods/${encodeURIComponent(owner.id)}`);
+            await loadIpodOwners();
+            pollIpodStatus();
+        } catch (e) { toast(`Couldn't remove it: ${e.message}`, 'bad'); }
+    }
+    async function claim(owner, usb) {
+        try {
+            await api.post(`/api/ipods/${encodeURIComponent(owner.id)}`, { serial: usb.serial });
+            toast(`This is now ${owner.name}'s iPod`, 'ok');
+            await loadIpodOwners();
+            pollIpodStatus();
+        } catch (e) { toast(e.message, 'bad'); }
+    }
+    $('ipod-add').addEventListener('click', () => openEditor());
+    ipodOwnerListeners.push(() => { if (currentView === 'ipod') renderDevice(); });
 
     async function eject(mount) {
         try {

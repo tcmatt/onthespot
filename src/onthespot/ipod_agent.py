@@ -32,7 +32,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-AGENT_VERSION = 5
+AGENT_VERSION = 6
 
 
 # macOS waits 5 seconds for an IPv6 answer when it looks up a .local name (like alfred.local),
@@ -101,21 +101,45 @@ on run argv
     set theFile to POSIX file (item 1 of argv)
     set playlistName to item 2 of argv
     set isAudiobook to (item 3 of argv) is "1"
-    set folderName to item 4 of argv
+    set folderPath to item 4 of argv
     tell application "Music"
-        set matches to (every user playlist whose name is playlistName and special kind is none and smart is false)
-        if (count of matches) > 0 then
-            set thePlaylist to item 1 of matches
-        else if folderName is "" then
-            set thePlaylist to make new user playlist with properties {name:playlistName}
-        else
-            set folders to (every folder playlist whose name is folderName)
-            if (count of folders) is 0 then
-                set theFolder to make new folder playlist with properties {name:folderName}
-            else
-                set theFolder to item 1 of folders
+        -- Songs are filed in folders, such as OnTheSpot/Albie. Only playlists in that folder
+        -- count, so one of yours with the same name elsewhere in Music is never touched.
+        set theFolder to missing value
+        set outerFolder to missing value
+        if folderPath is not "" then
+            set AppleScript's text item delimiters to "/"
+            set parts to text items of folderPath
+            set AppleScript's text item delimiters to ""
+            repeat with part in parts
+                set part to part as text
+                set found to my childOf(theFolder, part, true)
+                if found is missing value then
+                    if theFolder is missing value then
+                        set found to make new folder playlist with properties {name:part}
+                    else
+                        set found to make new folder playlist at theFolder with properties {name:part}
+                    end if
+                end if
+                set outerFolder to theFolder
+                set theFolder to found
+            end repeat
+        end if
+        set thePlaylist to my childOf(theFolder, playlistName, false)
+        if thePlaylist is missing value and outerFolder is not missing value then
+            -- Earlier versions kept every playlist straight in OnTheSpot: move it into its folder.
+            set oldPlaylist to my childOf(outerFolder, playlistName, false)
+            if oldPlaylist is not missing value then
+                move oldPlaylist to theFolder
+                set thePlaylist to my childOf(theFolder, playlistName, false)
             end if
-            set thePlaylist to make new user playlist at theFolder with properties {name:playlistName}
+        end if
+        if thePlaylist is missing value then
+            if theFolder is missing value then
+                set thePlaylist to make new user playlist with properties {name:playlistName}
+            else
+                set thePlaylist to make new user playlist at theFolder with properties {name:playlistName}
+            end if
         end if
         -- A big file can take Music a while to import, and until then `add` may give nothing
         -- back. Adding the same file again just returns the track, so keep asking.
@@ -156,6 +180,29 @@ on run argv
         return newID
     end tell
 end run
+
+-- The playlist (or folder) called theName directly inside parentFolder (missing value: the top level).
+on childOf(parentFolder, theName, wantFolder)
+    tell application "Music"
+        if wantFolder then
+            set candidates to (every folder playlist whose name is theName)
+        else
+            set candidates to (every user playlist whose name is theName and special kind is none and smart is false)
+        end if
+        repeat with candidate in candidates
+            set candidate to contents of candidate
+            try
+                set theParent to parent of candidate
+                if parentFolder is not missing value then
+                    if persistent ID of theParent is persistent ID of parentFolder then return candidate
+                end if
+            on error
+                if parentFolder is missing value then return candidate
+            end try
+        end repeat
+        return missing value
+    end tell
+end childOf
 '''
 
 COPY_TO_DEVICE = '''
@@ -213,8 +260,8 @@ def music_app_devices():
     return devices
 
 
-def add_with_music_app(path, playlist, copy_to_device=True, audiobook=False, device_playlist=''):
-    """Add a file to a playlist in Music's OnTheSpot folder. On macOS 10.14 and earlier, where Music
+def add_with_music_app(path, playlist, copy_to_device=True, audiobook=False, device_playlist='', folder=''):
+    """Add a file to a playlist in Music's OnTheSpot folder (or folder, such as OnTheSpot/Albie). On macOS 10.14 and earlier, where Music
     (iTunes) still lists iPods, also copy it straight on (into device_playlist there too). On later
     macOS Finder syncs the folder's playlists to the iPod. Returns a message."""
     if sys.platform == 'darwin' and not music_app_running():
@@ -224,9 +271,10 @@ def add_with_music_app(path, playlist, copy_to_device=True, audiobook=False, dev
             if music_app_running():
                 break
         time.sleep(3)  # let it finish loading the library
-    persistent_id, _, flag = osascript(ADD_TO_MUSIC, path, playlist, '1' if audiobook else '0', MUSIC_FOLDER,
+    persistent_id, _, flag = osascript(ADD_TO_MUSIC, path, playlist, '1' if audiobook else '0', folder or MUSIC_FOLDER,
                                        timeout=300).strip().partition('\t')
-    message = f'Added to “{playlist}” in Music. Finder copies it to the iPod when it syncs'
+    where = f'“{folder.split("/")[-1]} ▸ {playlist}”' if folder and folder != MUSIC_FOLDER else f'“{playlist}”'
+    message = f'Added to {where} in Music. Finder copies it to the iPod when it syncs'
     if flag == 'unmarked':
         message += ". Music wouldn't let it be marked as an audiobook, so the iPod won't remember your place"
     if copy_to_device:
@@ -393,7 +441,8 @@ def process(server, job, music, mounted, keep_dir):
         os.replace(dest + '.part', dest)
         return add_with_music_app(dest, job.get('playlist') or 'OnTheSpot', job.get('copy_to_device', True),
                                   audiobook=job.get('kind') == 'audiobook',
-                                  device_playlist=job.get('device_playlist') or '')
+                                  device_playlist=job.get('device_playlist') or '',
+                                  folder=job.get('music_folder') or '')
 
 
 def run(args):

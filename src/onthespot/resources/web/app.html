@@ -156,6 +156,16 @@
             </div>
             <div class="card">
                 <div class="card-head">
+                    <div>
+                        <h2>iPods</h2>
+                        <p class="sub">Give each person their own iPod, and you'll be asked whose iPod a song is for.</p>
+                    </div>
+                    <button type="button" class="btn" id="ipod-add"><span class="i" data-icon="plus"></span>Add iPod</button>
+                </div>
+                <div id="ipod-owners" class="list compact"></div>
+            </div>
+            <div class="card">
+                <div class="card-head">
                     <h2>Ready to send</h2>
                     <button type="button" class="btn primary" id="ipod-send-new" disabled><span class="i" data-icon="ipod"></span>Send all</button>
                 </div>
@@ -171,9 +181,9 @@
             <div class="card">
                 <h2>Options</h2>
                 <div class="form-rows">
-                    <label class="row"><span>Music playlist name<small>Kept in the “OnTheSpot” folder in Music, which Finder syncs to the iPod.</small></span>
+                    <label class="row" data-shared-only><span>Music playlist name<small>Kept in the “OnTheSpot” folder in Music, which Finder syncs to the iPod.</small></span>
                         <input type="text" id="ipod_playlist_name" data-setting></label>
-                    <label class="row"><span>Audiobooks playlist name<small>Audiobooks go here, set to resume where you left off and skipped by shuffle.</small></span>
+                    <label class="row" data-shared-only><span>Audiobooks playlist name<small>Audiobooks go here, set to resume where you left off and skipped by shuffle.</small></span>
                         <input type="text" id="ipod_audiobook_playlist_name" data-setting></label>
                     <label class="row"><span>Copy straight onto the iPod<small>Only on macOS Mojave or earlier, where iTunes lists the iPod. Newer Macs sync through Finder.</small></span>
                         <input type="checkbox" class="switch" id="ipod_copy_to_device" data-setting></label>
@@ -306,6 +316,38 @@
     <form class="dialog-foot cover-url" id="playlist-new-form">
         <input type="text" id="playlist-new-name" placeholder="New playlist name" maxlength="100" autocomplete="off">
         <button type="submit" class="btn primary"><span class="i" data-icon="plus"></span>Create</button>
+    </form>
+</dialog>
+<dialog class="dialog narrow" id="ipod-choose-dialog" aria-labelledby="ipod-choose-title">
+    <form method="dialog" class="dialog-head">
+        <div>
+            <h2 id="ipod-choose-title">Send to whose iPod?</h2>
+            <p class="sub" id="ipod-choose-sub"></p>
+        </div>
+        <button class="icon-btn" value="cancel" title="Close" aria-label="Close"><span class="i" data-icon="stop"></span></button>
+    </form>
+    <div class="playlist-choices" id="ipod-choices"></div>
+</dialog>
+<dialog class="dialog narrow" id="ipod-edit-dialog" aria-labelledby="ipod-edit-title">
+    <form method="dialog" class="dialog-head">
+        <div>
+            <h2 id="ipod-edit-title">Add iPod</h2>
+            <p class="sub">Songs for this iPod go in its own folder inside “OnTheSpot” in Music.</p>
+        </div>
+        <button class="icon-btn" value="cancel" title="Close" aria-label="Close"><span class="i" data-icon="stop"></span></button>
+    </form>
+    <form id="ipod-edit-form" class="form-rows">
+        <label class="row"><span>Whose iPod<small>Also the name of its folder in Music.</small></span>
+            <input type="text" id="ipod-edit-name" maxlength="40" required autocomplete="off" placeholder="Albie"></label>
+        <label class="row"><span>Music playlist</span>
+            <input type="text" id="ipod-edit-music" maxlength="100" autocomplete="off"></label>
+        <label class="row"><span>Audiobooks playlist</span>
+            <input type="text" id="ipod-edit-audiobooks" maxlength="100" autocomplete="off"></label>
+        <label class="row"><span>Which iPod<small>Plug it in to choose it, so OnTheSpot knows whose iPod is connected.</small></span>
+            <select id="ipod-edit-serial"></select></label>
+        <div class="dialog-foot">
+            <button type="submit" class="btn primary"><span class="i" data-icon="check"></span>Save</button>
+        </div>
     </form>
 </dialog>
 <div class="toasts" id="toasts" aria-live="polite"></div>

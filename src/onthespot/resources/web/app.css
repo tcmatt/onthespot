@@ -440,3 +440,6 @@ details.notice p { margin: 0; }
     .tile .fab { opacity: 1; transform: none; }
     .form-rows input[type=text] { width: 150px; }
 }
+
+.choice-icon { width: 44px; height: 44px; flex: 0 0 44px; display: grid; place-items: center; border-radius: 6px; background: var(--surface-2); color: var(--muted); }
+#ipod-edit-form .row input, #ipod-edit-form .row select { flex: 0 0 210px; width: 210px; }

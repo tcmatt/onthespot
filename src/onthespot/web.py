@@ -31,7 +31,7 @@ from .runtimedata import get_logger, account_pool, pending, download_queue, down
     METADATA_ATTEMPTS, mark_metadata_failed, requeue_metadata_failure
 from .search import get_search_results
 from .utils import format_bytes
-from . import ipod, library, playlists
+from . import ipod, ipods, library, playlists
 
 logger = get_logger("web")
 os.environ['FLASK_ENV'] = 'production'
@@ -375,6 +375,7 @@ def library_tracks():
     for track in library.get_tracks(force=request.args.get('rescan') == '1'):
         track = library.public_track(track)
         track['on_ipod'] = track['id'] in sent
+        track['sent_to'] = sent.get(track['id'], {}).get('ipods', [])
         tracks.append(track)
     tracks.sort(key=lambda t: t['added'], reverse=True)
     return jsonify(tracks=tracks, root=library.library_root(), audiobook_root=library.audiobook_root())
@@ -562,7 +563,11 @@ def playlists_send(playlist_id):
     ids = [tid for tid in playlist['track_ids'] if library.get_track(tid)]
     if not ids:
         return jsonify(error='This playlist has no songs in your library'), 400
-    return jsonify(success=True, jobs=ipod.enqueue(ids, playlist=playlist['name']))
+    try:
+        jobs = ipod.enqueue(ids, playlist=playlist['name'], ipod_id=(request.get_json(silent=True) or {}).get('ipod'))
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+    return jsonify(success=True, jobs=jobs)
 
 
 @app.route('/api/ipod/status')
@@ -574,8 +579,42 @@ def ipod_status():
 @app.route('/api/ipod/send', methods=['POST'])
 @login_required
 def ipod_send():
-    ids = (request.get_json(silent=True) or {}).get('ids', [])
-    return jsonify(success=True, jobs=ipod.enqueue(ids))
+    data = request.get_json(silent=True) or {}
+    try:
+        jobs = ipod.enqueue(data.get('ids', []), ipod_id=data.get('ipod'))
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+    return jsonify(success=True, jobs=jobs)
+
+
+@app.route('/api/ipods')
+@login_required
+def ipods_list():
+    return jsonify(ipods.get_all())
+
+
+@app.route('/api/ipods', methods=['POST'])
+@app.route('/api/ipods/<ipod_id>', methods=['POST'])
+@login_required
+def ipods_save(ipod_id=None):
+    """Add an iPod, or change one: {"name", "serial", "music_playlist", "audiobook_playlist"}."""
+    data = request.get_json(silent=True) or {}
+    try:
+        return jsonify(ipods.save(ipod_id, name=data.get('name'), serial=data.get('serial'),
+                                  music_playlist=data.get('music_playlist'),
+                                  audiobook_playlist=data.get('audiobook_playlist')))
+    except KeyError:
+        return jsonify(error='iPod not found'), 404
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+
+
+@app.route('/api/ipods/<ipod_id>', methods=['DELETE'])
+@login_required
+def ipods_delete(ipod_id):
+    if not ipods.delete(ipod_id):
+        return jsonify(error='iPod not found'), 404
+    return jsonify(success=True)
 
 
 @app.route('/api/ipod/jobs')

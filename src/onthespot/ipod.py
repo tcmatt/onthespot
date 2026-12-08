@@ -17,7 +17,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from . import ipod_agent
+from . import ipod_agent, ipods
 from .library import get_track, track_id
 from .otsconfig import config, cache_dir, config_dir
 from .runtimedata import get_logger, download_queue, download_queue_lock
@@ -85,6 +85,7 @@ def status():
             'ipod_auto_send': config.get('ipod_auto_send'),
             'ipod_lossless_to_alac': config.get('ipod_lossless_to_alac'),
         },
+        'ipods': ipods.get_all(),
     }
     if mode() == 'local':
         running = ipod_agent.music_app_running()
@@ -101,6 +102,9 @@ def status():
                     finder_sync=connected and _agent.get('finder_sync', False),
                     agent={'connected': connected, 'hostname': _agent.get('hostname'),
                            'last_seen': _agent['last_seen'] or None})
+    for usb in base['usb_ipods']:
+        owner = ipods.by_serial(usb.get('serial'))
+        usb['owner'] = {'id': owner['id'], 'name': owner['name']} if owner else None
     return base
 
 
@@ -189,14 +193,17 @@ def sent_records():
             return {}
 
 
-def _mark_sent(tid):
+def _mark_sent(tid, ipod_id=None):
     with _sent_lock:
         try:
             with open(_sent_path(), 'r') as f:
                 records = json.load(f)
         except (OSError, ValueError):
             records = {}
-        records[tid] = {'at': time.time()}
+        sent_to = set(records.get(tid, {}).get('ipods', []))
+        if ipod_id:
+            sent_to.add(ipod_id)
+        records[tid] = {'at': time.time(), 'ipods': sorted(sent_to)}
         with open(_sent_path(), 'w') as f:
             json.dump(records, f)
 
@@ -268,10 +275,14 @@ def cancel(job_id):
     return True
 
 
-def enqueue(track_ids, playlist=None):
+def enqueue(track_ids, playlist=None, ipod_id=None):
     """Queue songs for the iPod. With a playlist name, they also go into that playlist on the
-    iPod, in the order given; songs already on the iPod are added to the playlist, not copied again."""
+    iPod, in the order given; songs already on the iPod are added to the playlist, not copied again.
+    ipod_id picks whose iPod (see ipods.py); without one they go to the shared OnTheSpot folder."""
     ensure_started()
+    owner = ipods.get(ipod_id) if ipod_id else None
+    if ipod_id and not owner:
+        raise ValueError('That iPod has been removed. Reload the page.')
     queued = []
     agent_mode = mode() == 'agent'
     for position, tid in enumerate(track_ids, 1):
@@ -279,7 +290,8 @@ def enqueue(track_ids, playlist=None):
         if not track:
             continue
         with _jobs_lock:
-            if any(j['track_id'] == tid and j.get('playlist') == playlist and j['status'] not in FINISHED
+            if any(j['track_id'] == tid and j.get('playlist') == playlist and j.get('ipod') == ipod_id
+                   and j['status'] not in FINISHED
                    for j in _jobs.values()):
                 continue  # already on its way
             job = {'job_id': uuid.uuid4().hex[:12], 'track_id': tid, 'title': track['title'],
@@ -287,6 +299,8 @@ def enqueue(track_ids, playlist=None):
                    'message': 'Waiting for your Mac' if agent_mode else '', 'time': time.time()}
             if playlist:
                 job.update(playlist=playlist, position=position)
+            if owner:
+                job.update(ipod=owner['id'], ipod_name=owner['name'])
             _jobs[job['job_id']] = job
         if not agent_mode:
             _local_queue.append(job['job_id'])
@@ -301,9 +315,20 @@ def enqueue(track_ids, playlist=None):
 def playlist_for(track, job=None):
     if job and job.get('playlist'):
         return job['playlist']
+    owner = ipods.get(job.get('ipod')) if job else None
+    if owner:
+        return owner['audiobook_playlist'] if track.get('kind') == 'audiobook' else owner['music_playlist']
     if track.get('kind') == 'audiobook':
         return config.get('ipod_audiobook_playlist_name') or 'Audiobooks'
     return config.get('ipod_playlist_name') or 'OnTheSpot'
+
+
+def music_folder_for(job):
+    """The folder in Music the song goes in: OnTheSpot, or OnTheSpot/<name> for someone's iPod."""
+    owner = ipods.get(job.get('ipod')) if job else None
+    # Keep the name the job was queued with if the iPod has since been removed.
+    name = owner['name'] if owner else job.get('ipod_name') if job else None
+    return f"{ipod_agent.MUSIC_FOLDER}/{name}" if name else ipod_agent.MUSIC_FOLDER
 
 
 def _deliver_locally(job_id, track, job):
@@ -312,7 +337,8 @@ def _deliver_locally(job_id, track, job):
     _update(job_id, status='adding')
     return ipod_agent.add_with_music_app(path, playlist_for(track, job), config.get('ipod_copy_to_device'),
                                          audiobook=track.get('kind') == 'audiobook',
-                                         device_playlist=job.get('playlist') or '')
+                                         device_playlist=job.get('playlist') or '',
+                                         folder=music_folder_for(job))
 
 
 def _worker():
@@ -331,7 +357,7 @@ def _worker():
                 if not track:
                     raise RuntimeError('The file is no longer in the library')
                 _update(job_id, status='done', message=_deliver_locally(job_id, track, job))
-                _mark_sent(tid)
+                _mark_sent(tid, job.get('ipod'))
             except Exception as e:
                 logger.error(f"Sending {tid} to iPod failed: {e}")
                 _update(job_id, status='failed', message=str(e))
@@ -370,6 +396,7 @@ def agent_next():
                     'filename_raw': os.path.basename(track['path']),
                     'kind': track.get('kind', 'music'), 'book': track.get('book'), 'author': track.get('author'),
                     'playlist': playlist_for(track, job),
+                    'music_folder': music_folder_for(job),
                     'device_playlist': job.get('playlist') or '',
                     'playlist_position': job.get('position') or 0,
                     'copy_to_device': bool(config.get('ipod_copy_to_device')),
@@ -405,7 +432,7 @@ def agent_report(job_id, status_, message):
         raise ValueError('status must be done or failed')
     job = _update(job_id, status=status_, message=str(message)[:500])
     if job and status_ == 'done':
-        _mark_sent(job['track_id'])
+        _mark_sent(job['track_id'], job.get('ipod'))
     return bool(job)
 
 
